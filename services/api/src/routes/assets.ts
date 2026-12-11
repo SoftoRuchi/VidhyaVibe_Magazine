@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { Router } from 'express';
+import { query } from '../db';
 import { requireAuth } from '../middleware/auth';
 import { getStorageAdapter } from '../providers/storage';
 import { sendStorageBody } from '../utils/sendStorage';
@@ -36,14 +37,26 @@ function sniffImageMime(data: unknown): string | null {
 function safeAssetKey(raw: string): string | null {
   const key = String(raw || '')
     .replace(/\\/g, '/')
-    .replace(/^\/+/, '');
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter((part) => part && part !== '.')
+    .join('/');
   if (!key || key.includes('..')) return null;
   return key;
+}
+
+async function isBookFile(key: string) {
+  if (!/\.pdf$/i.test(key)) return false;
+  const [rows]: any = await query('SELECT id FROM course_subjects WHERE file_key = ? LIMIT 1', [
+    key,
+  ]);
+  return rows.length > 0;
 }
 
 async function serveAsset(req: Request, res: Response, rawKey: string) {
   const key = safeAssetKey(rawKey);
   if (!key) return res.status(400).json({ error: 'key_required' });
+  if (await isBookFile(key)) return res.status(403).json({ error: 'book_reader_required' });
 
   const storage = getStorageAdapter();
   if (!storage.get) return res.status(400).json({ error: 'get_not_supported' });
@@ -68,7 +81,10 @@ router.get('/presign', requireAuth, async (req, res) => {
   const storage = getStorageAdapter();
   if (!storage.presignGet) return res.status(400).json({ error: 'presign_not_supported' });
   try {
-    const { url, key: k } = await storage.presignGet(String(key), Number(expires || 900));
+    const assetKey = safeAssetKey(String(key));
+    if (!assetKey) return res.status(400).json({ error: 'key_required' });
+    if (await isBookFile(assetKey)) return res.status(403).json({ error: 'book_reader_required' });
+    const { url, key: k } = await storage.presignGet(assetKey, Number(expires || 900));
     res.json({ url, key: k });
   } catch (e: unknown) {
     console.error(e);

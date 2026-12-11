@@ -23,11 +23,13 @@ import {
   type CourseFlashcard,
   type CourseQuickCheckItem,
 } from '../../../../../../lib/coursesApi';
+import { useReaderWalkthrough } from '../../../../../../lib/readerTutorial';
 import CourseFlashcards from './CourseFlashcards';
 import CourseInteractives from './CourseInteractives';
 import CourseNotesPanel from './CourseNotesPanel';
 import CoursePracticeQuiz from './CoursePracticeQuiz';
 import CourseQuickCheck, { CourseQuizPrompt } from './CourseQuickCheck';
+import ReaderTutorial from './ReaderTutorial';
 
 const HIGHLIGHTER_COLORS = ['#FFE66D', '#A8E6A1', '#FFB7C5', '#C5E8C8', '#FFC48A'];
 const BOOKMARK_TYPES: { id: CourseBookmarkType; label: string; color: string }[] = [
@@ -74,7 +76,7 @@ function flashcardsFromHtml(html: string): CourseFlashcard[] {
     if (front.length < 2 || seen.has(key)) continue;
     seen.add(key);
     cards.push({
-      id: -(++i),
+      id: -++i,
       chapterId: 0,
       front,
       back: back || 'No answer yet.',
@@ -221,8 +223,7 @@ function isCoverHtml(html: string) {
 
 function coverImageSrc(html: string) {
   const match =
-    html.match(/<img[^>]+src=["']([^"']+)["']/i) ||
-    html.match(/<img[^>]+src=\{?["']([^"']+)["']/i);
+    html.match(/<img[^>]+src=["']([^"']+)["']/i) || html.match(/<img[^>]+src=\{?["']([^"']+)["']/i);
   return match ? match[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"') : null;
 }
 
@@ -384,7 +385,8 @@ function compositeChildHtmls(html: string): string[] | null {
   );
   if (hasLooseText) return null;
   const kids = Array.from(root.children).filter(
-    (el) => (el.textContent || '').trim().length > 0 || Boolean(el.querySelector('img, svg, video')),
+    (el) =>
+      (el.textContent || '').trim().length > 0 || Boolean(el.querySelector('img, svg, video')),
   );
   if (kids.length < 2) return null;
   return kids.map((el) => el.outerHTML);
@@ -629,7 +631,12 @@ async function paginateByMeasure(
           continue;
         }
         current.push(
-          htmlWithTableSlice(html, rest.slice(0, fitted), continued, offset + fitted >= rows.length),
+          htmlWithTableSlice(
+            html,
+            rest.slice(0, fitted),
+            continued,
+            offset + fitted >= rows.length,
+          ),
         );
         offset += fitted;
         if (offset < rows.length) {
@@ -1172,10 +1179,7 @@ function tocCoverKey(item: { title: string; page: number }) {
   return `${item.page}::${item.title}`;
 }
 
-function tocDescendantKeys(
-  items: { title: string; level: number; page: number }[],
-  index: number,
-) {
+function tocDescendantKeys(items: { title: string; level: number; page: number }[], index: number) {
   const parent = items[index];
   if (!parent) return [] as string[];
   const keys: string[] = [];
@@ -1380,7 +1384,8 @@ function groupAdjacentQuizzes(root: HTMLElement) {
         return;
       }
       const hasContent =
-        Boolean((child.textContent || '').trim()) || Boolean(child.querySelector('img, table, svg, figure'));
+        Boolean((child.textContent || '').trim()) ||
+        Boolean(child.querySelector('img, table, svg, figure'));
       if (hasContent) sequence.push({ kind: 'other' });
     });
   };
@@ -1612,6 +1617,9 @@ type StudyState = {
   highlights: { id: number; pageNumber?: number | null; text: string; color?: string }[];
 };
 
+// Keep Interact hidden for now, including inline activity hotspots.
+const SHOW_INTERACT = false;
+
 const OPEN_BOOK_MIN_WIDTH = 1200;
 
 /** Printed leaf. Pagination always uses this box, so laptop and tablet show the same pages. */
@@ -1637,11 +1645,7 @@ function spreadIndexFor(spreads: CourseSpread[], pageIndex: number) {
   return found < 0 ? 0 : found;
 }
 
-function useBookPageSize(
-  slot: React.RefObject<HTMLElement | null>,
-  leaves: 1 | 2,
-  fill = false,
-) {
+function useBookPageSize(slot: React.RefObject<HTMLElement | null>, leaves: 1 | 2, fill = false) {
   const [size, setSize] = React.useState({ w: 480, h: 680 });
   const [live, setLive] = React.useState({ w: 480, h: 680 });
   const fillRef = React.useRef(fill);
@@ -1654,10 +1658,17 @@ function useBookPageSize(
       const cs = el ? getComputedStyle(el) : null;
       const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
       const contentW = Math.max(0, slotW - padX);
-      const maxH = Math.max(280, slotH || Math.round(window.innerHeight * (fullscreenBox ? 0.92 : 0.72)));
+      const maxH = Math.max(
+        280,
+        slotH || Math.round(window.innerHeight * (fullscreenBox ? 0.92 : 0.72)),
+      );
       const maxW = Math.max(
         240,
-        contentW || Math.min(window.innerWidth - (fullscreenBox ? 48 : 120), fullscreenBox ? window.innerWidth : 720),
+        contentW ||
+          Math.min(
+            window.innerWidth - (fullscreenBox ? 48 : 120),
+            fullscreenBox ? window.innerWidth : 720,
+          ),
       );
       const gutter = leaves === 2 ? 14 : 0;
       const maxLeaf = leaves === 2 ? 680 : 720;
@@ -1755,6 +1766,7 @@ export default function CourseBookReader({
   backCoverUrl,
   onReadingPage,
   initialNotesOpen = false,
+  demoPreview = false,
   bookKey = '',
 }: {
   html: string;
@@ -1779,6 +1791,7 @@ export default function CourseBookReader({
   backCoverUrl?: string | null;
   onReadingPage?: (page: number) => void;
   initialNotesOpen?: boolean;
+  demoPreview?: boolean;
   bookKey?: string;
 }) {
   const [index, setIndex] = React.useState(0);
@@ -1801,6 +1814,7 @@ export default function CourseBookReader({
     notes: [],
     highlights: [],
   });
+  const nextPreviewStudyId = React.useRef(-1);
   const [userFlashcards, setUserFlashcards] = React.useState<CourseFlashcard[]>([]);
   const [picked, setPicked] = React.useState('');
   const [selRects, setSelRects] = React.useState<
@@ -1890,6 +1904,27 @@ export default function CourseBookReader({
   const setSelRectsRef = React.useRef(setSelRects);
   setSelRectsRef.current = setSelRects;
   const searchRef = React.useRef<HTMLInputElement>(null);
+  const contentsRef = React.useRef<HTMLButtonElement>(null);
+  const notesRef = React.useRef<HTMLButtonElement>(null);
+  const highlightsRef = React.useRef<HTMLButtonElement>(null);
+  const flashcardsRef = React.useRef<HTMLButtonElement>(null);
+  const flashDeckRef = React.useRef<HTMLDivElement>(null);
+  const themeOptionsRef = React.useRef<HTMLDivElement>(null);
+  const textSizeOptionsRef = React.useRef<HTMLDivElement>(null);
+  const fullscreenRef = React.useRef<HTMLButtonElement>(null);
+  const themeRef = React.useRef<HTMLButtonElement>(null);
+  const quickCheckRef = React.useRef<HTMLButtonElement>(null);
+  const displayRef = React.useRef<HTMLButtonElement>(null);
+  const progressRef = React.useRef<HTMLDivElement>(null);
+  const practiceRef = React.useRef<HTMLButtonElement>(null);
+  const tutorialButtonRef = React.useRef<HTMLButtonElement>(null);
+  const walkthrough = useReaderWalkthrough();
+  const tutorial = { ...walkthrough, open: walkthrough.step === 'reader' };
+  const closeTutorial = () => {
+    tutorial.finish();
+    if (!shelf && !flashDeckOpen) setSheetOpen(false);
+    tutorialButtonRef.current?.focus({ preventScroll: true });
+  };
 
   const interactives = React.useMemo(
     () =>
@@ -1903,7 +1938,7 @@ export default function CourseBookReader({
   );
 
   const sourceHtml = React.useMemo(
-    () => injectConceptHotspots(html, interactives),
+    () => (SHOW_INTERACT ? injectConceptHotspots(html, interactives) : html),
     [html, interactives],
   );
 
@@ -1912,6 +1947,7 @@ export default function CourseBookReader({
   }, [interactives, activeConceptId]);
 
   const openConcept = React.useCallback((id: string) => {
+    if (!SHOW_INTERACT) return;
     setActiveConceptId(id);
     setPanel('interact');
     setSheetOpen(true);
@@ -1921,13 +1957,14 @@ export default function CourseBookReader({
 
   const loadStudy = React.useCallback(() => {
     if (!chapterId) return;
-    fetchChapterStudy(chapterId)
-      .then(setStudy)
-      .catch(() => {});
+    if (!demoPreview)
+      fetchChapterStudy(chapterId)
+        .then(setStudy)
+        .catch(() => {});
     fetchChapterFlashcards(chapterId)
       .then(setUserFlashcards)
       .catch(() => setUserFlashcards([]));
-  }, [chapterId]);
+  }, [chapterId, demoPreview]);
 
   const bookFlashcards = React.useMemo(() => flashcardsFromHtml(html), [html]);
   const chapterFlashcards = React.useMemo(() => {
@@ -2071,16 +2108,7 @@ export default function CourseBookReader({
         solo: soloNow,
       });
     },
-    [
-      spread,
-      soloLeaf,
-      index,
-      openSpread.left,
-      openSpread.right,
-      spreadAt,
-      spreads,
-      pages.length,
-    ],
+    [spread, soloLeaf, index, openSpread.left, openSpread.right, spreadAt, spreads, pages.length],
   );
   goSpreadRef.current = goSpread;
 
@@ -2099,7 +2127,8 @@ export default function CourseBookReader({
     if (!native) return;
     try {
       if (document.exitFullscreen) await document.exitFullscreen();
-      else if ((document as any).webkitExitFullscreen) await (document as any).webkitExitFullscreen();
+      else if ((document as any).webkitExitFullscreen)
+        await (document as any).webkitExitFullscreen();
     } catch {
       /* ignore */
     }
@@ -2147,7 +2176,10 @@ export default function CourseBookReader({
   React.useEffect(() => {
     try {
       if (typeof window !== 'undefined' && window.location.pathname.includes('/read')) {
-        window.sessionStorage.setItem('vv_last_read_href', window.location.pathname + window.location.search);
+        window.sessionStorage.setItem(
+          'vv_last_read_href',
+          window.location.pathname + window.location.search,
+        );
       }
     } catch {
       // ignore storage access errors
@@ -2223,65 +2255,68 @@ export default function CourseBookReader({
     const htmlChanged = htmlRef.current !== sourceHtml;
     const spreadChanged = spreadRef.current !== spread;
     spreadRef.current = spread;
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      const currentPages = pagesRef.current;
-      const currentIndex = indexRef.current;
-      let anchorIndex = currentIndex;
-      if (!htmlChanged && spread && !spreadChanged && currentPages.length) {
-        const list = courseSpreads(currentPages.length, startPage);
-        const open = list[spreadIndexFor(list, currentIndex)];
-        if (open) anchorIndex = open.left ?? open.right ?? currentIndex;
-      }
-      const place = htmlChanged ? null : readingPlaceAnchor(currentPages, anchorIndex);
-      const placeHint = anchorIndex;
-      const placeCount = currentPages.length;
-      htmlRef.current = sourceHtml;
-      paginateByMeasure(blocksFromHtml(sourceHtml), {
-        width: pageW,
-        height: pageH,
-        font,
-        theme,
-        openIds: openExplains,
-        header,
-        chapterTitle,
-        a4: true,
-        imgMax,
-      }).then((pagesHtml) => {
+    const timer = window.setTimeout(
+      () => {
         if (cancelled) return;
-        const next = withCoverPages(
-          pagesHtml,
-          frontCoverUrl ? resolveSrc(frontCoverUrl) : null,
-          backCoverUrl ? resolveSrc(backCoverUrl) : null,
-        );
-        const explainId = explainAnchor.current;
-        explainAnchor.current = null;
-        const coverShift = frontCoverUrl ? 1 : 0;
-        let nextIndex = 0;
-        if (explainId) {
-          const found = next.findIndex((page) =>
-            page.some((item) => item.includes(`data-explain-id="${explainId}"`)),
-          );
-          if (found >= 0) nextIndex = found;
-          else if (place) nextIndex = pageIndexForAnchor(next, place, placeHint, placeCount);
-        } else if (!htmlChanged && place) {
-          nextIndex = pageIndexForAnchor(next, place, placeHint, placeCount);
-        } else if (htmlChanged) {
-          nextIndex = initialPage ? Math.max(0, initialPage - startPage) + coverShift : 0;
-        } else {
-          nextIndex = pageIndexForAnchor(
-            next,
-            { cover: false, coverSrc: '', edge: 'front', text: '' },
-            placeHint,
-            placeCount,
-          );
+        const currentPages = pagesRef.current;
+        const currentIndex = indexRef.current;
+        let anchorIndex = currentIndex;
+        if (!htmlChanged && spread && !spreadChanged && currentPages.length) {
+          const list = courseSpreads(currentPages.length, startPage);
+          const open = list[spreadIndexFor(list, currentIndex)];
+          if (open) anchorIndex = open.left ?? open.right ?? currentIndex;
         }
-        nextIndex = Math.min(Math.max(0, nextIndex), Math.max(0, next.length - 1));
-        setPages(next);
-        setIndex(nextIndex);
-        setToolIndex(nextIndex);
-      });
-    }, htmlChanged ? 0 : 90);
+        const place = htmlChanged ? null : readingPlaceAnchor(currentPages, anchorIndex);
+        const placeHint = anchorIndex;
+        const placeCount = currentPages.length;
+        htmlRef.current = sourceHtml;
+        paginateByMeasure(blocksFromHtml(sourceHtml), {
+          width: pageW,
+          height: pageH,
+          font,
+          theme,
+          openIds: openExplains,
+          header,
+          chapterTitle,
+          a4: true,
+          imgMax,
+        }).then((pagesHtml) => {
+          if (cancelled) return;
+          const next = withCoverPages(
+            pagesHtml,
+            frontCoverUrl ? resolveSrc(frontCoverUrl) : null,
+            backCoverUrl ? resolveSrc(backCoverUrl) : null,
+          );
+          const explainId = explainAnchor.current;
+          explainAnchor.current = null;
+          const coverShift = frontCoverUrl ? 1 : 0;
+          let nextIndex = 0;
+          if (explainId) {
+            const found = next.findIndex((page) =>
+              page.some((item) => item.includes(`data-explain-id="${explainId}"`)),
+            );
+            if (found >= 0) nextIndex = found;
+            else if (place) nextIndex = pageIndexForAnchor(next, place, placeHint, placeCount);
+          } else if (!htmlChanged && place) {
+            nextIndex = pageIndexForAnchor(next, place, placeHint, placeCount);
+          } else if (htmlChanged) {
+            nextIndex = initialPage ? Math.max(0, initialPage - startPage) + coverShift : 0;
+          } else {
+            nextIndex = pageIndexForAnchor(
+              next,
+              { cover: false, coverSrc: '', edge: 'front', text: '' },
+              placeHint,
+              placeCount,
+            );
+          }
+          nextIndex = Math.min(Math.max(0, nextIndex), Math.max(0, next.length - 1));
+          setPages(next);
+          setIndex(nextIndex);
+          setToolIndex(nextIndex);
+        });
+      },
+      htmlChanged ? 0 : 90,
+    );
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -2373,7 +2408,15 @@ export default function CourseBookReader({
         (e.target as HTMLElement | null)?.isContentEditable
       )
         return;
-      if (notesFullscreen || practiceFullscreen || flashDeckOpen || openQuick || openFlash) return;
+      if (
+        tutorial.open ||
+        notesFullscreen ||
+        practiceFullscreen ||
+        flashDeckOpen ||
+        openQuick ||
+        openFlash
+      )
+        return;
       if (e.key === 'ArrowRight') goSpread(1);
       if (e.key === 'ArrowLeft') goSpread(-1);
       if (e.key === 'Escape' && cssFullscreen) {
@@ -2383,7 +2426,16 @@ export default function CourseBookReader({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goSpread, cssFullscreen, notesFullscreen, practiceFullscreen, flashDeckOpen, openQuick, openFlash]);
+  }, [
+    goSpread,
+    cssFullscreen,
+    notesFullscreen,
+    practiceFullscreen,
+    flashDeckOpen,
+    openQuick,
+    openFlash,
+    tutorial.open,
+  ]);
 
   React.useEffect(() => {
     if (!openFlash) {
@@ -2422,7 +2474,8 @@ export default function CourseBookReader({
     };
     const turnOnce = (delta: number) => {
       if (Date.now() < pageTurnLockRef.current) return false;
-      if (notesFullscreen || practiceFullscreen || flashDeckOpen || openQuick || openFlash) return false;
+      if (notesFullscreen || practiceFullscreen || flashDeckOpen || openQuick || openFlash)
+        return false;
       pageTurnLockRef.current = Date.now() + 460;
       goSpreadRef.current(delta);
       return true;
@@ -2572,10 +2625,12 @@ export default function CourseBookReader({
         });
         const id = quiz.getAttribute('data-quick-id');
         if (id && bookRef.current) {
-          bookRef.current.querySelectorAll(`.course-quick-block[data-quick-id="${id}"]`).forEach((src) => {
-            src.classList.add('is-checked');
-            src.setAttribute('data-picked', String(picked));
-          });
+          bookRef.current
+            .querySelectorAll(`.course-quick-block[data-quick-id="${id}"]`)
+            .forEach((src) => {
+              src.classList.add('is-checked');
+              src.setAttribute('data-picked', String(picked));
+            });
         }
         setOpenQuick((prev) => {
           if (!prev || !id) return prev;
@@ -2983,14 +3038,33 @@ export default function CourseBookReader({
           if (!wide) setSheetOpen(false);
         },
         onSave: async (content: string, quote?: string) => {
+          if (demoPreview) {
+            const note = { id: nextPreviewStudyId.current--, content, quote, pageNumber: printed };
+            setStudy((previous) => ({ ...previous, notes: [...previous.notes, note] }));
+            return note;
+          }
           const created = await addCourseNote(chapterId, content, printed, quote);
           loadStudy();
           return created;
         },
         onUpdate: async (id: number, content: string) => {
+          if (demoPreview) {
+            setStudy((previous) => ({
+              ...previous,
+              notes: previous.notes.map((note) => (note.id === id ? { ...note, content } : note)),
+            }));
+            return;
+          }
           await updateCourseNote(id, content);
         },
         onDelete: async (id: number) => {
+          if (demoPreview) {
+            setStudy((previous) => ({
+              ...previous,
+              notes: previous.notes.filter((note) => note.id !== id),
+            }));
+            return;
+          }
           await deleteCourseNote(id);
           loadStudy();
         },
@@ -3028,7 +3102,19 @@ export default function CourseBookReader({
   const setBookmark = async (markType: CourseBookmarkType, pageIndex = toolPage) => {
     if (!chapterId) return;
     try {
-      await addCourseBookmark(chapterId, printedFor(pageIndex), markType);
+      const pageNumber = printedFor(pageIndex);
+      if (demoPreview) {
+        const bookmark = { id: nextPreviewStudyId.current--, pageNumber, markType };
+        setStudy((previous) => ({
+          ...previous,
+          bookmarks: [
+            ...previous.bookmarks.filter((item) => item.pageNumber !== pageNumber),
+            bookmark,
+          ],
+        }));
+      } else {
+        await addCourseBookmark(chapterId, pageNumber, markType);
+      }
       setRibbonPage(null);
       loadStudy();
     } catch {
@@ -3040,7 +3126,14 @@ export default function CourseBookReader({
     const target = id ?? bookmarkFor(toolPage)?.id;
     if (!target) return;
     try {
-      await deleteCourseBookmark(target);
+      if (demoPreview) {
+        setStudy((previous) => ({
+          ...previous,
+          bookmarks: previous.bookmarks.filter((bookmark) => bookmark.id !== target),
+        }));
+      } else {
+        await deleteCourseBookmark(target);
+      }
       setRibbonPage(null);
       loadStudy();
     } catch {
@@ -3059,8 +3152,19 @@ export default function CourseBookReader({
       holdSelectionRef.current = true;
       restoreSelRef.current = text;
       const same = study.highlights.filter((h) => highlightSame(h.text, text));
-      await Promise.all(same.map((h) => deleteCourseHighlight(h.id)));
-      await addCourseHighlight(chapterId, text, printed, color);
+      if (demoPreview) {
+        const highlight = { id: nextPreviewStudyId.current--, text, pageNumber: printed, color };
+        setStudy((previous) => ({
+          ...previous,
+          highlights: [
+            ...previous.highlights.filter((h) => !highlightSame(h.text, text)),
+            highlight,
+          ],
+        }));
+      } else {
+        await Promise.all(same.map((h) => deleteCourseHighlight(h.id)));
+        await addCourseHighlight(chapterId, text, printed, color);
+      }
       lastSelection.current = text;
       setPicked(text);
       loadStudy();
@@ -3069,6 +3173,13 @@ export default function CourseBookReader({
       restoreSelRef.current = null;
       alert('Could not save highlight. Please login and try again.');
     }
+  };
+
+  const removePreviewHighlights = (ids: number[]) => {
+    setStudy((previous) => ({
+      ...previous,
+      highlights: previous.highlights.filter((highlight) => !ids.includes(highlight.id)),
+    }));
   };
 
   const removeHighlights = async () => {
@@ -3082,7 +3193,11 @@ export default function CourseBookReader({
     try {
       holdSelectionRef.current = true;
       restoreSelRef.current = text;
-      await Promise.all(matches.map((h) => deleteCourseHighlight(h.id)));
+      if (demoPreview) {
+        removePreviewHighlights(matches.map((h) => h.id));
+      } else {
+        await Promise.all(matches.map((h) => deleteCourseHighlight(h.id)));
+      }
       lastSelection.current = text;
       setPicked(text);
       loadStudy();
@@ -3220,7 +3335,10 @@ export default function CourseBookReader({
       >
         {cover ? null : <div className="course-book-running">{header}</div>}
         {cover ? null : <div className="course-book-running-title">{chapterTitle}</div>}
-        <div className="course-chapter course-book-body" dangerouslySetInnerHTML={{ __html: html }} />
+        <div
+          className="course-chapter course-book-body"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
         {cover ? null : <div className="course-book-folio">{printedFor(pageIndex)}</div>}
       </div>
     );
@@ -3270,122 +3388,840 @@ export default function CourseBookReader({
 
   return (
     <>
-    <div
-      className={`course-reader-workspace course-reader-with-notes${wide ? ' is-desktop' : tablet ? ' is-tablet' : ' is-compact'}${spread ? ' is-spread' : ''}${cssFullscreen ? ' is-book-fullscreen' : ''}`}
-      style={{ ['--course-text-scale' as string]: String(font / 100) } as React.CSSProperties}
-    >
-      {layout === 'phone' ? (
-        <header className="course-reader-toolbar">
-          {closeHref ? (
-            <Link href={closeHref} className="course-reader-close" aria-label="Back">
-              <ReaderBackIcon />
-            </Link>
-          ) : null}
-          <div className="course-reader-heading">
-            <strong>{subjectTitle || chapterTitle}</strong>
-            <small>{header}</small>
-          </div>
-          <button
-            type="button"
-            className="course-reader-menu-btn"
-            aria-label={bookFullscreen ? 'Exit full screen' : 'Full screen'}
-            onClick={() => void toggleBookFullscreen()}
-          >
-            {bookFullscreen ? '✕' : '⛶'}
-          </button>
-          <button
-            type="button"
-            className="course-reader-menu-btn"
-            aria-label="Reader menu"
-            onClick={() => {
-              setSheetOpen((open) => !open);
-              setMenuOpen(false);
-            }}
-          >
-            ☰
-          </button>
-        </header>
-      ) : null}
-      {shelf ? (
-        <aside className="course-reader-rail is-toc">
-          <div className="course-reader-heading is-rail">
+      <div
+        className={`course-reader-workspace course-reader-with-notes${wide ? ' is-desktop' : tablet ? ' is-tablet' : ' is-compact'}${spread ? ' is-spread' : ''}${cssFullscreen ? ' is-book-fullscreen' : ''}`}
+        style={{ ['--course-text-scale' as string]: String(font / 100) } as React.CSSProperties}
+      >
+        {layout === 'phone' ? (
+          <header className="course-reader-toolbar">
             {closeHref ? (
               <Link href={closeHref} className="course-reader-close" aria-label="Back">
                 <ReaderBackIcon />
               </Link>
             ) : null}
-            <div>
+            <div className="course-reader-heading">
               <strong>{subjectTitle || chapterTitle}</strong>
               <small>{header}</small>
             </div>
+            <button
+              type="button"
+              className="course-reader-menu-btn"
+              ref={fullscreenRef}
+              aria-label={bookFullscreen ? 'Exit full screen' : 'Full screen'}
+              onClick={() => void toggleBookFullscreen()}
+            >
+              {bookFullscreen ? '✕' : '⛶'}
+            </button>
+            <button
+              type="button"
+              className="course-reader-menu-btn"
+              aria-label="Reader menu"
+              onClick={() => {
+                setSheetOpen((open) => !open);
+                setMenuOpen(false);
+              }}
+            >
+              ☰
+            </button>
+            <button
+              type="button"
+              ref={tutorialButtonRef}
+              className="course-reader-menu-btn"
+              aria-label="Reader tutorial"
+              title="Reader tutorial"
+              onClick={tutorial.start}
+            >
+              ?
+            </button>
+          </header>
+        ) : null}
+        {shelf ? (
+          <aside className="course-reader-rail is-toc">
+            <div className="course-reader-heading is-rail">
+              {closeHref ? (
+                <Link href={closeHref} className="course-reader-close" aria-label="Back">
+                  <ReaderBackIcon />
+                </Link>
+              ) : null}
+              <div>
+                <strong>{subjectTitle || chapterTitle}</strong>
+                <small>{header}</small>
+              </div>
+            </div>
+            <div className="course-reader-tabs">
+              <button
+                type="button"
+                ref={contentsRef}
+                className={leftTab === 'contents' ? 'is-on' : ''}
+                onClick={() => setLeftTab('contents')}
+              >
+                Contents
+              </button>
+              <button
+                type="button"
+                className={leftTab === 'bookmarks' ? 'is-on' : ''}
+                onClick={() => setLeftTab('bookmarks')}
+              >
+                Bookmarks
+              </button>
+              <button
+                type="button"
+                ref={notesRef}
+                className={notesFullscreen ? 'is-on' : ''}
+                onClick={() => void openNotesFullscreen()}
+              >
+                Notes
+              </button>
+            </div>
+            {leftTab === 'contents' ? (
+              <>
+                <form
+                  className="course-search-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setPanel('search');
+                    runSearch();
+                  }}
+                >
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      if (e.target.value.trim().length >= 2) setPanel('search');
+                    }}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    placeholder="Search in this book…"
+                    autoComplete="off"
+                  />
+                </form>
+                <div className="course-toc-scroll">
+                  <div className="course-toc-tree">
+                    {chapters.length
+                      ? chapters.map((ch, i) => {
+                          const current = ch.slug === chapterSlug;
+                          return (
+                            <div
+                              key={ch.slug}
+                              className={`course-toc-chapter${current ? ' is-current' : ''}`}
+                            >
+                              {readBase ? (
+                                <Link
+                                  href={`${readBase}/read?chapter=${encodeURIComponent(ch.slug)}`}
+                                  className="course-toc-chapter-link"
+                                >
+                                  <span className="course-toc-chapter-index">{i + 1}</span>
+                                  <span>{ch.title}</span>
+                                </Link>
+                              ) : (
+                                <span className="course-toc-chapter-link">
+                                  <span className="course-toc-chapter-index">{i + 1}</span>
+                                  <span>{ch.title}</span>
+                                </span>
+                              )}
+                              {current
+                                ? toc.map((item, ti) => (
+                                    <TocTopicRow
+                                      key={`${item.page}-${ti}`}
+                                      item={item}
+                                      current={item.page === printed}
+                                      done={covered.has(tocCoverKey(item))}
+                                      onOpen={() => {
+                                        setPracticeFullscreen(false);
+                                        setIndex(indexFromPrinted(item.page));
+                                      }}
+                                      onToggleCovered={() => toggleCovered(item)}
+                                    />
+                                  ))
+                                : null}
+                            </div>
+                          );
+                        })
+                      : toc.map((item, i) => (
+                          <TocTopicRow
+                            key={`${item.page}-${i}`}
+                            item={item}
+                            current={item.page === printed}
+                            done={covered.has(tocCoverKey(item))}
+                            onOpen={() => {
+                              setPracticeFullscreen(false);
+                              setIndex(indexFromPrinted(item.page));
+                            }}
+                            onToggleCovered={() => toggleCovered(item)}
+                          />
+                        ))}
+                  </div>
+                </div>
+              </>
+            ) : leftTab === 'bookmarks' ? (
+              <div className="course-toc-scroll">
+                {study.bookmarks.length === 0 ? (
+                  <p className="course-notes-empty">
+                    Tap the ribbon and choose Important, Doubt, or Revise.
+                  </p>
+                ) : null}
+                {study.bookmarks.map((b) => {
+                  const type = BOOKMARK_TYPES.find(
+                    (item) => item.id === asBookmarkType(b.markType),
+                  );
+                  return (
+                    <button
+                      key={`rail-b-${b.id}`}
+                      type="button"
+                      className={`course-note-card course-bookmark-jump${printed === b.pageNumber ? ' is-on' : ''}`}
+                      onClick={() => goToPrinted(b.pageNumber)}
+                    >
+                      <span className="course-note-page">Page {b.pageNumber}</span>
+                      <p className="course-mark-type" style={{ color: type?.color }}>
+                        {type?.label || 'Important'}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="course-notes-rail">{notesPanel}</div>
+            )}
+            {readBase && (prevChapter || nextChapter) && leftTab !== 'notes' ? (
+              <div className="course-toc-chapter-nav">
+                {prevChapter ? (
+                  <Link href={`${readBase}/read?chapter=${encodeURIComponent(prevChapter.slug)}`}>
+                    ← Prev chapter
+                  </Link>
+                ) : (
+                  <span />
+                )}
+                {nextChapter ? (
+                  <Link href={`${readBase}/read?chapter=${encodeURIComponent(nextChapter.slug)}`}>
+                    Next chapter →
+                  </Link>
+                ) : (
+                  <span />
+                )}
+              </div>
+            ) : null}
+          </aside>
+        ) : null}
+        <div className="course-book-stage" ref={stageRef}>
+          {bookFullscreen ? (
+            <button
+              type="button"
+              className="course-book-fs-exit"
+              aria-label="Exit full screen"
+              onClick={() => void exitBookFullscreen()}
+            >
+              Exit full screen
+            </button>
+          ) : null}
+          <div className="course-book-slot" ref={slotRef}>
+            <div
+              ref={bookRef}
+              className={`course-book is-a4${spread ? ' is-spread' : ''}${!spread || soloLeaf ? ' is-solo' : ''}`}
+              style={
+                {
+                  ['--course-img-max' as string]: `${imgMax}px`,
+                  ['--course-book-w' as string]: `${visualBookW}px`,
+                } as React.CSSProperties
+              }
+            >
+              <button
+                type="button"
+                className="course-book-turn is-prev"
+                aria-label="Previous page"
+                disabled={atStart}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  turnByDelta(-1);
+                }}
+              />
+              <button
+                type="button"
+                className="course-book-turn is-next"
+                aria-label="Next page"
+                disabled={atEnd}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  turnByDelta(1);
+                }}
+              />
+              <div
+                className="course-book-scale-frame"
+                style={{ width: visualBookW, height: visualBookH }}
+              >
+                <div
+                  className="course-book-scale"
+                  style={{
+                    width: layoutBookW,
+                    height: a4.h,
+                    transform: pageScale === 1 ? undefined : `scale(${pageScale})`,
+                    transformOrigin: 'top left',
+                  }}
+                >
+                  <div
+                    className={`course-book-volume${viewSolo ? ' is-solo' : ' is-open'}${coverSrc ? ' is-cover-front' : ''}${flip ? ` is-flipping ${flip.dir === 1 ? 'is-next' : 'is-prev'}` : ''}`}
+                    style={
+                      {
+                        ['--book-read' as string]: `${(3 + bookReadRatio * 10).toFixed(1)}px`,
+                        ['--book-unread' as string]: coverSrc
+                          ? '14px'
+                          : `${(3 + (1 - bookReadRatio) * 10).toFixed(1)}px`,
+                      } as React.CSSProperties
+                    }
+                  >
+                    <span className="course-book-cover-board" aria-hidden />
+                    <span className="course-book-spine" aria-hidden />
+                    <span className="course-book-binding" aria-hidden />
+                    <span className="course-book-edges is-read" aria-hidden />
+                    <span className="course-book-edges is-unread" aria-hidden />
+                    {spread && !viewSolo ? (
+                      <div
+                        className="course-book-open"
+                        style={{ width: a4.w * 2 + 14, height: a4.h }}
+                      >
+                        {renderSheet(viewLeft, 'verso')}
+                        <div className="course-book-gutter" aria-hidden />
+                        {renderSheet(viewRight, 'recto')}
+                      </div>
+                    ) : (
+                      <div className="course-book-solo" style={{ width: a4.w, height: a4.h }}>
+                        {renderSheet(viewLeft)}
+                      </div>
+                    )}
+                    {flip ? (
+                      <div
+                        className={`course-book-flip ${flip.dir === 1 ? 'is-next' : 'is-prev'}${
+                          flip.solo ? ' is-solo-flip' : ''
+                        }${isCoverHtml(markedPages[flip.frontIndex] || '') ? ' is-cover' : ''}`}
+                        aria-hidden="true"
+                      >
+                        {renderFlipFace(flip.frontIndex, 'front')}
+                        {renderFlipFace(flip.backIndex, 'back')}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+              {selRects.length ? (
+                <div className="course-sel-paint-layer" aria-hidden="true">
+                  {selRects.map((box, i) => (
+                    <i
+                      key={`${box.left}-${box.top}-${box.width}-${i}`}
+                      className="course-sel-paint"
+                      style={{
+                        left: box.left,
+                        top: box.top,
+                        width: box.width,
+                        height: box.height,
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {picked.length >= 2 ? (
+                <div className="course-selection-bar">
+                  <div className="course-ink-row">
+                    {HIGHLIGHTER_COLORS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className={`course-ink-dot${ink === color ? ' is-on' : ''}`}
+                        style={{ background: color }}
+                        aria-label={`Highlight ${color}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setInk(color);
+                          highlightSelection(color);
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => highlightSelection()}
+                  >
+                    Highlight
+                  </button>
+                  {canRemove ? (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={removeHighlights}
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                  {chapterId ? (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={addNoteFromSelection}
+                    >
+                      Add to notes
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {pageCheck ? (
+                <button
+                  type="button"
+                  className="course-quick-launch"
+                  ref={quickCheckRef}
+                  onClick={() => openPanel('check')}
+                >
+                  <strong>Quick check</strong>
+                  <span>{pageCheck.title}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
-          <div className="course-reader-tabs">
-            <button
-              type="button"
-              className={leftTab === 'contents' ? 'is-on' : ''}
-              onClick={() => setLeftTab('contents')}
+          {practiceFullscreen ? (
+            <div
+              className="course-practice-popup"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="course-practice-overlay-title"
             >
-              Contents
-            </button>
-            <button
-              type="button"
-              className={leftTab === 'bookmarks' ? 'is-on' : ''}
-              onClick={() => setLeftTab('bookmarks')}
+              <button
+                type="button"
+                className="course-practice-popup-backdrop"
+                aria-label="Close practice"
+                onClick={() => setPracticeFullscreen(false)}
+              />
+              <div className="course-practice-popup-card">
+                <button
+                  type="button"
+                  className="course-practice-popup-close"
+                  aria-label="Close practice"
+                  onClick={() => setPracticeFullscreen(false)}
+                >
+                  ×
+                </button>
+                <CoursePracticeQuiz
+                  activity={practiceActivity}
+                  chapterId={chapterId}
+                  chapterTitle={chapterTitle}
+                  subjectTitle={subjectTitle}
+                  kicker={
+                    header ? `${header.split('·')[0].trim()} · ${chapterTitle}` : chapterTitle
+                  }
+                  closeLabel="Close"
+                  embedded
+                  onClose={() => setPracticeFullscreen(false)}
+                />
+              </div>
+            </div>
+          ) : null}
+          {flashDeckOpen ? (
+            <div
+              className="course-practice-popup course-flash-deck-popup"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Flashcards"
             >
-              Bookmarks
-            </button>
-            <button
-              type="button"
-              className={notesFullscreen ? 'is-on' : ''}
-              onClick={() => void openNotesFullscreen()}
+              <button
+                type="button"
+                className="course-practice-popup-backdrop"
+                aria-label="Close flashcards"
+                onClick={() => setFlashDeckOpen(false)}
+              />
+              <div
+                ref={flashDeckRef}
+                className="course-practice-popup-card course-flash-deck-popup-card"
+              >
+                <button
+                  type="button"
+                  className="course-practice-popup-close"
+                  aria-label="Close flashcards"
+                  onClick={() => setFlashDeckOpen(false)}
+                >
+                  ×
+                </button>
+                <CourseFlashcards
+                  cards={chapterFlashcards}
+                  onDelete={
+                    chapterId
+                      ? async (id) => {
+                          await deleteCourseFlashcard(id);
+                          loadStudy();
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            </div>
+          ) : null}
+          {openFlash ? (
+            <div
+              className="course-practice-popup course-flash-popup"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Flashcard"
             >
-              Notes
-            </button>
-          </div>
-          {leftTab === 'contents' ? (
-            <>
-              <form
-                className="course-search-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setPanel('search');
-                  runSearch();
+              <button
+                type="button"
+                className="course-practice-popup-backdrop"
+                aria-label="Close flashcard"
+                onClick={() => {
+                  setOpenFlash(null);
+                  setFlashFlipped(false);
+                  setFlashEntering(false);
+                }}
+              />
+              <div className="course-flash-popup-stage">
+                <button
+                  type="button"
+                  className="course-practice-popup-close"
+                  aria-label="Close flashcard"
+                  onClick={() => {
+                    setOpenFlash(null);
+                    setFlashFlipped(false);
+                    setFlashEntering(false);
+                  }}
+                >
+                  ×
+                </button>
+                <p className="course-flash-popup-kicker">Flashcard</p>
+                <button
+                  type="button"
+                  className={`course-flash-3d${flashEntering ? ' is-enter' : ''}${flashFlipped ? ' is-flipped' : ''}`}
+                  aria-pressed={flashFlipped}
+                  onClick={() => {
+                    if (flashEntering) return;
+                    setFlashFlipped((v) => !v);
+                  }}
+                >
+                  <span className="course-flash-3d-inner">
+                    <span className="course-flash-3d-face is-front">
+                      <small>Term</small>
+                      <strong>{openFlash.front}</strong>
+                      <em>Tap to see answer</em>
+                    </span>
+                    <span className="course-flash-3d-face is-back">
+                      <small>Answer</small>
+                      <strong>{openFlash.back}</strong>
+                      <em>Tap to see term</em>
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {openQuick ? (
+            <div
+              className="course-practice-popup course-quick-popup"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Quiz"
+            >
+              <button
+                type="button"
+                className="course-practice-popup-backdrop"
+                aria-label="Close quiz"
+                onClick={() => setOpenQuick(null)}
+              />
+              <div className="course-practice-popup-card course-quick-popup-card">
+                <button
+                  type="button"
+                  className="course-practice-popup-close"
+                  aria-label="Close quiz"
+                  onClick={() => setOpenQuick(null)}
+                >
+                  ×
+                </button>
+                {openQuick.items.length > 1 ? (
+                  <p className="course-quick-popup-kicker">
+                    Quiz {openQuick.index + 1} of {openQuick.items.length}
+                  </p>
+                ) : null}
+                <CourseQuizPrompt
+                  html={openQuick.items[openQuick.index]?.html || ''}
+                  fallbackAnswer={openQuick.items[openQuick.index]?.answer ?? 0}
+                  picked={
+                    openQuick.items[openQuick.index]?.checked
+                      ? Number(openQuick.items[openQuick.index]?.picked)
+                      : null
+                  }
+                  onPick={(choice) => {
+                    const current = openQuick.items[openQuick.index];
+                    if (!current || current.checked) return;
+                    const id = current.id;
+                    if (id && bookRef.current) {
+                      bookRef.current
+                        .querySelectorAll(`.course-quick-block[data-quick-id="${id}"]`)
+                        .forEach((src) => {
+                          src.classList.add('is-checked');
+                          src.setAttribute('data-picked', String(choice));
+                        });
+                    }
+                    setOpenQuick((prev) => {
+                      if (!prev) return prev;
+                      return {
+                        ...prev,
+                        items: prev.items.map((item) =>
+                          item.id === id
+                            ? { ...item, checked: true, picked: String(choice) }
+                            : item,
+                        ),
+                      };
+                    });
+                  }}
+                />
+                {openQuick.items.length > 1 ? (
+                  <div className="course-quick-nav">
+                    <button
+                      type="button"
+                      className="is-prev"
+                      disabled={openQuick.index <= 0}
+                      onClick={() =>
+                        setOpenQuick((prev) =>
+                          prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev,
+                        )
+                      }
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      className="is-next"
+                      disabled={openQuick.index >= openQuick.items.length - 1}
+                      onClick={() =>
+                        setOpenQuick((prev) =>
+                          prev && prev.index < prev.items.length - 1
+                            ? { ...prev, index: prev.index + 1 }
+                            : prev,
+                        )
+                      }
+                    >
+                      Next
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+        {chapterId ? (
+          <aside
+            className={`course-notes-section course-reader-rail is-tools${wide || tablet || sheetOpen ? ' is-open' : ''}`}
+            id="course-notes"
+          >
+            {layout === 'phone' ? (
+              <button
+                type="button"
+                className="course-reader-sheet-close"
+                aria-label="Back"
+                onClick={() => setSheetOpen(false)}
+              >
+                <ReaderBackIcon />
+              </button>
+            ) : null}
+            <div className="course-reader-toolbar-actions is-rail">
+              <button
+                type="button"
+                ref={displayRef}
+                className={panel === 'display' ? 'is-on' : ''}
+                onClick={() => openPanel('display')}
+              >
+                Aa
+                <span>Text Size</span>
+              </button>
+              <button
+                type="button"
+                ref={themeRef}
+                className={panel === 'display' ? 'is-on' : ''}
+                onClick={() => openPanel('display')}
+              >
+                ◐<span>Theme</span>
+              </button>
+            </div>
+            {shelf ? (
+              <div className="course-page-view-row" aria-label="Page view">
+                <button
+                  type="button"
+                  className={wantSpread ? 'is-on' : ''}
+                  onClick={() => {
+                    setPracticeFullscreen(false);
+                    setWantSpread(true);
+                  }}
+                >
+                  Open book
+                </button>
+                <button
+                  type="button"
+                  className={!wantSpread && !practiceFullscreen ? 'is-on' : ''}
+                  onClick={() => {
+                    setPracticeFullscreen(false);
+                    setWantSpread(false);
+                  }}
+                >
+                  One page
+                </button>
+                <button
+                  type="button"
+                  ref={fullscreenRef}
+                  className={bookFullscreen ? 'is-on' : ''}
+                  onClick={() => void toggleBookFullscreen()}
+                >
+                  {bookFullscreen ? 'Exit full screen' : 'Full screen'}
+                </button>
+              </div>
+            ) : null}
+            <div className="course-study-tools">
+              <h2>Study Tools</h2>
+              {!shelf ? (
+                <button
+                  type="button"
+                  ref={contentsRef}
+                  className={panel === 'contents' ? 'is-on' : ''}
+                  onClick={() => openPanel('contents')}
+                >
+                  Contents
+                </button>
+              ) : null}
+              <button
+                type="button"
+                ref={highlightsRef}
+                className={panel === 'highlights' ? 'is-on' : ''}
+                onClick={() => openPanel('highlights')}
+              >
+                Highlights
+              </button>
+              {SHOW_INTERACT && interactives.length ? (
+                <button
+                  type="button"
+                  className={panel === 'interact' ? 'is-on' : ''}
+                  onClick={() => openPanel('interact')}
+                >
+                  Interact
+                </button>
+              ) : null}
+              <button
+                type="button"
+                ref={flashcardsRef}
+                className={flashDeckOpen ? 'is-on' : ''}
+                onClick={() => {
+                  if (flashDeckOpen) setFlashDeckOpen(false);
+                  else openFlashDeck();
                 }}
               >
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    if (e.target.value.trim().length >= 2) setPanel('search');
+                Flashcards
+              </button>
+              {!shelf && chapterId ? (
+                <button
+                  type="button"
+                  ref={notesRef}
+                  className={notesFullscreen ? 'is-on' : ''}
+                  onClick={() => void openNotesFullscreen()}
+                >
+                  Notes
+                </button>
+              ) : null}
+              {chapterId || practiceActivity || practiceHref || quickChecks.length ? (
+                <button
+                  type="button"
+                  ref={practiceRef}
+                  className={`course-study-practice${practiceFullscreen ? ' is-on' : ''}`}
+                  onClick={() => {
+                    if (practiceFullscreen) setPracticeFullscreen(false);
+                    else openPracticePopup();
                   }}
-                  onKeyDown={(e) => e.stopPropagation()}
-                  placeholder="Search in this book…"
-                  autoComplete="off"
-                />
-              </form>
-              <div className="course-toc-scroll">
-                <div className="course-toc-tree">
+                >
+                  Practice
+                </button>
+              ) : null}
+            </div>
+            {shelf ? (
+              <div className="course-reader-toolbar-actions is-rail">
+                <button type="button" ref={tutorialButtonRef} onClick={tutorial.start}>
+                  Reader tutorial
+                </button>
+              </div>
+            ) : null}
+            <div className="course-reader-progress-card" ref={progressRef}>
+              <h3>Chapter Progress</h3>
+              <div className="course-progress-bar">
+                <span style={{ width: `${progressPct}%` }} />
+              </div>
+              <p>
+                {toc.length
+                  ? `Section ${topicIndex + 1} of ${toc.length}`
+                  : `Page ${index + 1} of ${pages.length}`}
+                <strong>{progressPct}%</strong>
+              </p>
+              <small>
+                {progressPct >= 80
+                  ? 'Almost there — finish this chapter!'
+                  : "Keep going! You're making great progress."}
+              </small>
+            </div>
+            <div className="course-tools-scroll" ref={toolsScrollRef}>
+              <div className="course-kebab-bar">
+                <h2>{panelTitle}</h2>
+                <div className="course-kebab">
+                  <button
+                    type="button"
+                    className="course-kebab-btn"
+                    aria-label="Reader menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((open) => !open)}
+                  >
+                    ⋮
+                  </button>
+                  {menuOpen ? (
+                    <div className="course-kebab-menu" role="menu">
+                      {(
+                        [
+                          ...(!shelf ? [['contents', 'Contents'] as [typeof panel, string]] : []),
+                          ...(!shelf ? [['notes', 'Notes'] as [typeof panel, string]] : []),
+                          ['search', 'Search'],
+                          ['highlights', 'Highlights'],
+                          ...(!shelf ? [['bookmarks', 'Bookmarks'] as [typeof panel, string]] : []),
+                          ['progress', 'Progress'],
+                          ['display', 'Display'],
+                          ...(SHOW_INTERACT && interactives.length
+                            ? [['interact', 'Interact'] as [typeof panel, string]]
+                            : []),
+                          ...(quickChecks.length
+                            ? [['check', 'Quick check'] as [typeof panel, string]]
+                            : []),
+                        ] as [typeof panel, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="menuitem"
+                          className={panel === id ? 'is-on' : ''}
+                          onClick={() => openPanel(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+              {panel === 'contents' ? (
+                <>
                   {chapters.length
                     ? chapters.map((ch, i) => {
                         const current = ch.slug === chapterSlug;
                         return (
                           <div
-                            key={ch.slug}
+                            key={`panel-${ch.slug}`}
                             className={`course-toc-chapter${current ? ' is-current' : ''}`}
                           >
                             {readBase ? (
                               <Link
                                 href={`${readBase}/read?chapter=${encodeURIComponent(ch.slug)}`}
                                 className="course-toc-chapter-link"
+                                onClick={() => setSheetOpen(false)}
                               >
-                                <span className="course-toc-chapter-index">{i + 1}</span>
-                                <span>{ch.title}</span>
+                                {i + 1}. {ch.title}
                               </Link>
                             ) : (
                               <span className="course-toc-chapter-link">
-                                <span className="course-toc-chapter-index">{i + 1}</span>
-                                <span>{ch.title}</span>
+                                {i + 1}. {ch.title}
                               </span>
                             )}
                             {current
@@ -3398,6 +4234,7 @@ export default function CourseBookReader({
                                     onOpen={() => {
                                       setPracticeFullscreen(false);
                                       setIndex(indexFromPrinted(item.page));
+                                      setSheetOpen(false);
                                     }}
                                     onToggleCovered={() => toggleCovered(item)}
                                   />
@@ -3406,7 +4243,12 @@ export default function CourseBookReader({
                           </div>
                         );
                       })
-                    : toc.map((item, i) => (
+                    : null}
+                  {!chapters.length && toc.length === 0 ? (
+                    <p className="course-notes-empty">No headings in this chapter yet.</p>
+                  ) : null}
+                  {!chapters.length
+                    ? toc.map((item, i) => (
                         <TocTopicRow
                           key={`${item.page}-${i}`}
                           item={item}
@@ -3418,998 +4260,354 @@ export default function CourseBookReader({
                           }}
                           onToggleCovered={() => toggleCovered(item)}
                         />
-                      ))}
-                </div>
-              </div>
-            </>
-          ) : leftTab === 'bookmarks' ? (
-            <div className="course-toc-scroll">
-              {study.bookmarks.length === 0 ? (
-                <p className="course-notes-empty">
-                  Tap the ribbon and choose Important, Doubt, or Revise.
-                </p>
+                      ))
+                    : null}
+                </>
               ) : null}
-              {study.bookmarks.map((b) => {
-                const type = BOOKMARK_TYPES.find((item) => item.id === asBookmarkType(b.markType));
-                return (
-                  <button
-                    key={`rail-b-${b.id}`}
-                    type="button"
-                    className={`course-note-card course-bookmark-jump${printed === b.pageNumber ? ' is-on' : ''}`}
-                    onClick={() => goToPrinted(b.pageNumber)}
-                  >
-                    <span className="course-note-page">Page {b.pageNumber}</span>
-                    <p className="course-mark-type" style={{ color: type?.color }}>
-                      {type?.label || 'Important'}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="course-notes-rail">{notesPanel}</div>
-          )}
-          {readBase && (prevChapter || nextChapter) && leftTab !== 'notes' ? (
-            <div className="course-toc-chapter-nav">
-              {prevChapter ? (
-                <Link href={`${readBase}/read?chapter=${encodeURIComponent(prevChapter.slug)}`}>
-                  ← Prev chapter
-                </Link>
-              ) : (
-                <span />
-              )}
-              {nextChapter ? (
-                <Link href={`${readBase}/read?chapter=${encodeURIComponent(nextChapter.slug)}`}>
-                  Next chapter →
-                </Link>
-              ) : (
-                <span />
-              )}
-            </div>
-          ) : null}
-        </aside>
-      ) : null}
-      <div className="course-book-stage" ref={stageRef}>
-        {bookFullscreen ? (
-          <button
-            type="button"
-            className="course-book-fs-exit"
-            aria-label="Exit full screen"
-            onClick={() => void exitBookFullscreen()}
-          >
-            Exit full screen
-          </button>
-        ) : null}
-        <div className="course-book-slot" ref={slotRef}>
-          <div
-            ref={bookRef}
-            className={`course-book is-a4${spread ? ' is-spread' : ''}${!spread || soloLeaf ? ' is-solo' : ''}`}
-            style={
-              {
-                ['--course-img-max' as string]: `${imgMax}px`,
-                ['--course-book-w' as string]: `${visualBookW}px`,
-              } as React.CSSProperties
-            }
-          >
-            <button
-              type="button"
-              className="course-book-turn is-prev"
-              aria-label="Previous page"
-              disabled={atStart}
-              onClick={(e) => {
-                e.stopPropagation();
-                turnByDelta(-1);
-              }}
-            />
-            <button
-              type="button"
-              className="course-book-turn is-next"
-              aria-label="Next page"
-              disabled={atEnd}
-              onClick={(e) => {
-                e.stopPropagation();
-                turnByDelta(1);
-              }}
-            />
-            <div className="course-book-scale-frame" style={{ width: visualBookW, height: visualBookH }}>
-            <div
-              className="course-book-scale"
-              style={{
-                width: layoutBookW,
-                height: a4.h,
-                transform: pageScale === 1 ? undefined : `scale(${pageScale})`,
-                transformOrigin: 'top left',
-              }}
-            >
-            <div
-              className={`course-book-volume${viewSolo ? ' is-solo' : ' is-open'}${coverSrc ? ' is-cover-front' : ''}${flip ? ` is-flipping ${flip.dir === 1 ? 'is-next' : 'is-prev'}` : ''}`}
-              style={
-                {
-                  ['--book-read' as string]: `${(3 + bookReadRatio * 10).toFixed(1)}px`,
-                  ['--book-unread' as string]: coverSrc
-                    ? '14px'
-                    : `${(3 + (1 - bookReadRatio) * 10).toFixed(1)}px`,
-                } as React.CSSProperties
-              }
-            >
-              <span className="course-book-cover-board" aria-hidden />
-              <span className="course-book-spine" aria-hidden />
-              <span className="course-book-binding" aria-hidden />
-              <span className="course-book-edges is-read" aria-hidden />
-              <span className="course-book-edges is-unread" aria-hidden />
-              {spread && !viewSolo ? (
-                <div className="course-book-open" style={{ width: a4.w * 2 + 14, height: a4.h }}>
-                  {renderSheet(viewLeft, 'verso')}
-                  <div className="course-book-gutter" aria-hidden />
-                  {renderSheet(viewRight, 'recto')}
-                </div>
-              ) : (
-                <div className="course-book-solo" style={{ width: a4.w, height: a4.h }}>
-                  {renderSheet(viewLeft)}
-                </div>
-              )}
-              {flip ? (
-                <div
-                  className={`course-book-flip ${flip.dir === 1 ? 'is-next' : 'is-prev'}${
-                    flip.solo ? ' is-solo-flip' : ''
-                  }${isCoverHtml(markedPages[flip.frontIndex] || '') ? ' is-cover' : ''}`}
-                  aria-hidden="true"
-                >
-                  {renderFlipFace(flip.frontIndex, 'front')}
-                  {renderFlipFace(flip.backIndex, 'back')}
-                </div>
-              ) : null}
-            </div>
-            </div>
-            </div>
-            {selRects.length ? (
-              <div className="course-sel-paint-layer" aria-hidden="true">
-                {selRects.map((box, i) => (
-                  <i
-                    key={`${box.left}-${box.top}-${box.width}-${i}`}
-                    className="course-sel-paint"
-                    style={{
-                      left: box.left,
-                      top: box.top,
-                      width: box.width,
-                      height: box.height,
+              {panel === 'search' ? (
+                <>
+                  <form
+                    className="course-search-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      runSearch();
                     }}
-                  />
-                ))}
-              </div>
-            ) : null}
-            {picked.length >= 2 ? (
-              <div className="course-selection-bar">
-                <div className="course-ink-row">
-                  {HIGHLIGHTER_COLORS.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      className={`course-ink-dot${ink === color ? ' is-on' : ''}`}
-                      style={{ background: color }}
-                      aria-label={`Highlight ${color}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setInk(color);
-                        highlightSelection(color);
-                      }}
+                  >
+                    <input
+                      ref={searchRef}
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Find a word or phrase"
+                      autoComplete="off"
+                      enterKeyHint="search"
                     />
+                  </form>
+                  {liveQuery ? (
+                    <p className="course-notes-kicker">
+                      {liveQuery.length < 2
+                        ? 'Keep typing…'
+                        : `${searchHits.length} suggestion${searchHits.length === 1 ? '' : 's'}`}
+                      {liveQuery.length >= 2 ? (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="course-note-page"
+                            onClick={() => {
+                              setQuery('');
+                            }}
+                          >
+                            Clear
+                          </button>
+                        </>
+                      ) : null}
+                    </p>
+                  ) : (
+                    <p className="course-notes-empty">Suggestions appear as you type.</p>
+                  )}
+                  {liveQuery.length >= 2 && searchHits.length === 0 ? (
+                    <p className="course-notes-empty">No matches in this chapter.</p>
+                  ) : null}
+                  {searchHits.map((hit, i) => (
+                    <button
+                      key={`${hit.page}-${i}`}
+                      type="button"
+                      className="course-toc-item"
+                      onClick={() => jumpToHit(hit)}
+                    >
+                      <span>{hit.snippet}</span>
+                      <span>p.{hit.page}</span>
+                    </button>
                   ))}
-                </div>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => highlightSelection()}
-                >
-                  Highlight
-                </button>
-                {canRemove ? (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={removeHighlights}
-                  >
-                    Remove
-                  </button>
-                ) : null}
-                {chapterId ? (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={addNoteFromSelection}
-                  >
-                    Add to notes
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            {pageCheck ? (
-              <button
-                type="button"
-                className="course-quick-launch"
-                onClick={() => openPanel('check')}
-              >
-                <strong>Quick check</strong>
-                <span>{pageCheck.title}</span>
-              </button>
-            ) : null}
-          </div>
-        </div>
-        {practiceFullscreen ? (
-          <div
-            className="course-practice-popup"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="course-practice-overlay-title"
-          >
-            <button
-              type="button"
-              className="course-practice-popup-backdrop"
-              aria-label="Close practice"
-              onClick={() => setPracticeFullscreen(false)}
-            />
-            <div className="course-practice-popup-card">
-              <button
-                type="button"
-                className="course-practice-popup-close"
-                aria-label="Close practice"
-                onClick={() => setPracticeFullscreen(false)}
-              >
-                ×
-              </button>
-              <CoursePracticeQuiz
-                activity={practiceActivity}
-                chapterId={chapterId}
-                chapterTitle={chapterTitle}
-                subjectTitle={subjectTitle}
-                kicker={header ? `${header.split('·')[0].trim()} · ${chapterTitle}` : chapterTitle}
-                closeLabel="Close"
-                embedded
-                onClose={() => setPracticeFullscreen(false)}
-              />
-            </div>
-          </div>
-        ) : null}
-        {flashDeckOpen ? (
-          <div
-            className="course-practice-popup course-flash-deck-popup"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Flashcards"
-          >
-            <button
-              type="button"
-              className="course-practice-popup-backdrop"
-              aria-label="Close flashcards"
-              onClick={() => setFlashDeckOpen(false)}
-            />
-            <div className="course-practice-popup-card course-flash-deck-popup-card">
-              <button
-                type="button"
-                className="course-practice-popup-close"
-                aria-label="Close flashcards"
-                onClick={() => setFlashDeckOpen(false)}
-              >
-                ×
-              </button>
-              <CourseFlashcards
-                cards={chapterFlashcards}
-                onDelete={
-                  chapterId
-                    ? async (id) => {
-                        await deleteCourseFlashcard(id);
-                        loadStudy();
+                </>
+              ) : null}
+              {panel === 'highlights' ? (
+                <>
+                  {study.highlights.length === 0 ? (
+                    <p className="course-notes-empty">Select text, then choose a color.</p>
+                  ) : null}
+                  {study.highlights.map((h) => (
+                    <article
+                      key={`h-${h.id}`}
+                      className="course-note-card is-jump"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        revealInBook({ highlightId: h.id, page: h.pageNumber, text: h.text })
                       }
-                    : undefined
-                }
-              />
-            </div>
-          </div>
-        ) : null}
-        {openFlash ? (
-          <div
-            className="course-practice-popup course-flash-popup"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Flashcard"
-          >
-            <button
-              type="button"
-              className="course-practice-popup-backdrop"
-              aria-label="Close flashcard"
-              onClick={() => {
-                setOpenFlash(null);
-                setFlashFlipped(false);
-                setFlashEntering(false);
-              }}
-            />
-            <div className="course-flash-popup-stage">
-              <button
-                type="button"
-                className="course-practice-popup-close"
-                aria-label="Close flashcard"
-                onClick={() => {
-                  setOpenFlash(null);
-                  setFlashFlipped(false);
-                  setFlashEntering(false);
-                }}
-              >
-                ×
-              </button>
-              <p className="course-flash-popup-kicker">Flashcard</p>
-              <button
-                type="button"
-                className={`course-flash-3d${flashEntering ? ' is-enter' : ''}${flashFlipped ? ' is-flipped' : ''}`}
-                aria-pressed={flashFlipped}
-                onClick={() => {
-                  if (flashEntering) return;
-                  setFlashFlipped((v) => !v);
-                }}
-              >
-                <span className="course-flash-3d-inner">
-                  <span className="course-flash-3d-face is-front">
-                    <small>Term</small>
-                    <strong>{openFlash.front}</strong>
-                    <em>Tap to see answer</em>
-                  </span>
-                  <span className="course-flash-3d-face is-back">
-                    <small>Answer</small>
-                    <strong>{openFlash.back}</strong>
-                    <em>Tap to see term</em>
-                  </span>
-                </span>
-              </button>
-            </div>
-          </div>
-        ) : null}
-        {openQuick ? (
-          <div
-            className="course-practice-popup course-quick-popup"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Quiz"
-          >
-            <button
-              type="button"
-              className="course-practice-popup-backdrop"
-              aria-label="Close quiz"
-              onClick={() => setOpenQuick(null)}
-            />
-            <div className="course-practice-popup-card course-quick-popup-card">
-              <button
-                type="button"
-                className="course-practice-popup-close"
-                aria-label="Close quiz"
-                onClick={() => setOpenQuick(null)}
-              >
-                ×
-              </button>
-              {openQuick.items.length > 1 ? (
-                <p className="course-quick-popup-kicker">
-                  Quiz {openQuick.index + 1} of {openQuick.items.length}
-                </p>
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          revealInBook({ highlightId: h.id, page: h.pageNumber, text: h.text });
+                        }
+                      }}
+                    >
+                      {h.pageNumber ? (
+                        <span className="course-note-page">Page {h.pageNumber}</span>
+                      ) : null}
+                      <p>
+                        <mark className="course-mark" style={{ background: h.color || '#FFE66D' }}>
+                          {h.text}
+                        </mark>
+                      </p>
+                      <div className="course-note-actions">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (demoPreview) removePreviewHighlights([h.id]);
+                            else deleteCourseHighlight(h.id).then(loadStudy);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </>
               ) : null}
-              <CourseQuizPrompt
-                html={openQuick.items[openQuick.index]?.html || ''}
-                fallbackAnswer={openQuick.items[openQuick.index]?.answer ?? 0}
-                picked={
-                  openQuick.items[openQuick.index]?.checked
-                    ? Number(openQuick.items[openQuick.index]?.picked)
-                    : null
-                }
-                onPick={(choice) => {
-                  const current = openQuick.items[openQuick.index];
-                  if (!current || current.checked) return;
-                  const id = current.id;
-                  if (id && bookRef.current) {
-                    bookRef.current
-                      .querySelectorAll(`.course-quick-block[data-quick-id="${id}"]`)
-                      .forEach((src) => {
-                        src.classList.add('is-checked');
-                        src.setAttribute('data-picked', String(choice));
-                      });
-                  }
-                  setOpenQuick((prev) => {
-                    if (!prev) return prev;
-                    return {
-                      ...prev,
-                      items: prev.items.map((item) =>
-                        item.id === id ? { ...item, checked: true, picked: String(choice) } : item,
-                      ),
-                    };
-                  });
-                }}
-              />
-              {openQuick.items.length > 1 ? (
-                <div className="course-quick-nav">
-                  <button
-                    type="button"
-                    className="is-prev"
-                    disabled={openQuick.index <= 0}
-                    onClick={() =>
-                      setOpenQuick((prev) =>
-                        prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev,
-                      )
-                    }
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    className="is-next"
-                    disabled={openQuick.index >= openQuick.items.length - 1}
-                    onClick={() =>
-                      setOpenQuick((prev) =>
-                        prev && prev.index < prev.items.length - 1
-                          ? { ...prev, index: prev.index + 1 }
-                          : prev,
-                      )
-                    }
-                  >
-                    Next
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-      </div>
-      {chapterId ? (
-        <aside
-          className={`course-notes-section course-reader-rail is-tools${wide || tablet || sheetOpen ? ' is-open' : ''}`}
-          id="course-notes"
-        >
-          {layout === 'phone' ? (
-            <button
-              type="button"
-              className="course-reader-sheet-close"
-              aria-label="Back"
-              onClick={() => setSheetOpen(false)}
-            >
-              <ReaderBackIcon />
-            </button>
-          ) : null}
-          <div className="course-reader-toolbar-actions is-rail">
-            <button
-              type="button"
-              className={panel === 'display' ? 'is-on' : ''}
-              onClick={() => openPanel('display')}
-            >
-              Aa
-              <span>Text Size</span>
-            </button>
-            <button
-              type="button"
-              className={panel === 'display' ? 'is-on' : ''}
-              onClick={() => openPanel('display')}
-            >
-              ◐<span>Theme</span>
-            </button>
-          </div>
-          {shelf ? (
-            <div className="course-page-view-row" aria-label="Page view">
-              <button
-                type="button"
-                className={wantSpread ? 'is-on' : ''}
-                onClick={() => {
-                  setPracticeFullscreen(false);
-                  setWantSpread(true);
-                }}
-              >
-                Open book
-              </button>
-              <button
-                type="button"
-                className={!wantSpread && !practiceFullscreen ? 'is-on' : ''}
-                onClick={() => {
-                  setPracticeFullscreen(false);
-                  setWantSpread(false);
-                }}
-              >
-                One page
-              </button>
-              <button
-                type="button"
-                className={bookFullscreen ? 'is-on' : ''}
-                onClick={() => void toggleBookFullscreen()}
-              >
-                {bookFullscreen ? 'Exit full screen' : 'Full screen'}
-              </button>
-            </div>
-          ) : null}
-          <div className="course-study-tools">
-            <h2>Study Tools</h2>
-            {!shelf ? (
-              <button
-                type="button"
-                className={panel === 'contents' ? 'is-on' : ''}
-                onClick={() => openPanel('contents')}
-              >
-                Contents
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={panel === 'highlights' ? 'is-on' : ''}
-              onClick={() => openPanel('highlights')}
-            >
-              Highlights
-            </button>
-            {interactives.length ? (
-              <button
-                type="button"
-                className={panel === 'interact' ? 'is-on' : ''}
-                onClick={() => openPanel('interact')}
-              >
-                Interact
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={flashDeckOpen ? 'is-on' : ''}
-              onClick={() => {
-                if (flashDeckOpen) setFlashDeckOpen(false);
-                else openFlashDeck();
-              }}
-            >
-              Flashcards
-            </button>
-            {!shelf && chapterId ? (
-              <button
-                type="button"
-                className={notesFullscreen ? 'is-on' : ''}
-                onClick={() => void openNotesFullscreen()}
-              >
-                Notes
-              </button>
-            ) : null}
-            {chapterId || practiceActivity || practiceHref || quickChecks.length ? (
-              <button
-                type="button"
-                className={`course-study-practice${practiceFullscreen ? ' is-on' : ''}`}
-                onClick={() => {
-                  if (practiceFullscreen) setPracticeFullscreen(false);
-                  else openPracticePopup();
-                }}
-              >
-                Practice
-              </button>
-            ) : null}
-          </div>
-          <div className="course-reader-progress-card">
-            <h3>Chapter Progress</h3>
-            <div className="course-progress-bar">
-              <span style={{ width: `${progressPct}%` }} />
-            </div>
-            <p>
-              {toc.length
-                ? `Section ${topicIndex + 1} of ${toc.length}`
-                : `Page ${index + 1} of ${pages.length}`}
-              <strong>{progressPct}%</strong>
-            </p>
-            <small>
-              {progressPct >= 80
-                ? 'Almost there — finish this chapter!'
-                : "Keep going! You're making great progress."}
-            </small>
-          </div>
-          <div className="course-tools-scroll" ref={toolsScrollRef}>
-            <div className="course-kebab-bar">
-              <h2>{panelTitle}</h2>
-              <div className="course-kebab">
-                <button
-                  type="button"
-                  className="course-kebab-btn"
-                  aria-label="Reader menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen((open) => !open)}
-                >
-                  ⋮
-                </button>
-                {menuOpen ? (
-                  <div className="course-kebab-menu" role="menu">
-                    {(
-                      [
-                        ...(!shelf ? [['contents', 'Contents'] as [typeof panel, string]] : []),
-                        ...(!shelf ? [['notes', 'Notes'] as [typeof panel, string]] : []),
-                        ['search', 'Search'],
-                        ['highlights', 'Highlights'],
-                        ...(!shelf ? [['bookmarks', 'Bookmarks'] as [typeof panel, string]] : []),
-                        ['progress', 'Progress'],
-                        ['display', 'Display'],
-                        ...(interactives.length
-                          ? [['interact', 'Interact'] as [typeof panel, string]]
-                          : []),
-                        ...(quickChecks.length
-                          ? [['check', 'Quick check'] as [typeof panel, string]]
-                          : []),
-                      ] as [typeof panel, string][]
-                    ).map(([id, label]) => (
+              {panel === 'display' ? (
+                <>
+                  <p className="course-notes-kicker">Paper</p>
+                  <div ref={themeOptionsRef} className="course-theme-row">
+                    {(['paper', 'sepia', 'night'] as const).map((item) => (
                       <button
-                        key={id}
+                        key={item}
                         type="button"
-                        role="menuitem"
-                        className={panel === id ? 'is-on' : ''}
-                        onClick={() => openPanel(id)}
+                        className={theme === item ? 'is-on' : ''}
+                        onClick={() => setTheme(item)}
                       >
-                        {label}
+                        {item[0].toUpperCase() + item.slice(1)}
                       </button>
                     ))}
                   </div>
-                ) : null}
-              </div>
-            </div>
-            {panel === 'contents' ? (
-              <>
-                {chapters.length
-                  ? chapters.map((ch, i) => {
-                      const current = ch.slug === chapterSlug;
-                      return (
-                        <div
-                          key={`panel-${ch.slug}`}
-                          className={`course-toc-chapter${current ? ' is-current' : ''}`}
-                        >
-                          {readBase ? (
-                            <Link
-                              href={`${readBase}/read?chapter=${encodeURIComponent(ch.slug)}`}
-                              className="course-toc-chapter-link"
-                              onClick={() => setSheetOpen(false)}
-                            >
-                              {i + 1}. {ch.title}
-                            </Link>
-                          ) : (
-                            <span className="course-toc-chapter-link">
-                              {i + 1}. {ch.title}
-                            </span>
-                          )}
-                          {current
-                            ? toc.map((item, ti) => (
-                                <TocTopicRow
-                                  key={`${item.page}-${ti}`}
-                                  item={item}
-                                  current={item.page === printed}
-                                  done={covered.has(tocCoverKey(item))}
-                                  onOpen={() => {
-                                    setPracticeFullscreen(false);
-                                    setIndex(indexFromPrinted(item.page));
-                                    setSheetOpen(false);
-                                  }}
-                                  onToggleCovered={() => toggleCovered(item)}
-                                />
-                              ))
-                            : null}
-                        </div>
-                      );
-                    })
-                  : null}
-                {!chapters.length && toc.length === 0 ? (
-                  <p className="course-notes-empty">No headings in this chapter yet.</p>
-                ) : null}
-                {!chapters.length
-                  ? toc.map((item, i) => (
-                      <TocTopicRow
-                        key={`${item.page}-${i}`}
-                        item={item}
-                        current={item.page === printed}
-                        done={covered.has(tocCoverKey(item))}
-                        onOpen={() => {
-                          setPracticeFullscreen(false);
-                          setIndex(indexFromPrinted(item.page));
-                        }}
-                        onToggleCovered={() => toggleCovered(item)}
-                      />
-                    ))
-                  : null}
-              </>
-            ) : null}
-            {panel === 'search' ? (
-              <>
-                <form
-                  className="course-search-row"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    runSearch();
-                  }}
-                >
-                  <input
-                    ref={searchRef}
-                    type="search"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    placeholder="Find a word or phrase"
-                    autoComplete="off"
-                    enterKeyHint="search"
-                  />
-                </form>
-                {liveQuery ? (
-                  <p className="course-notes-kicker">
-                    {liveQuery.length < 2
-                      ? 'Keep typing…'
-                      : `${searchHits.length} suggestion${searchHits.length === 1 ? '' : 's'}`}
-                    {liveQuery.length >= 2 ? (
-                      <>
-                        {' '}
-                        <button
-                          type="button"
-                          className="course-note-page"
-                          onClick={() => {
-                            setQuery('');
-                          }}
-                        >
-                          Clear
-                        </button>
-                      </>
-                    ) : null}
-                  </p>
-                ) : (
-                  <p className="course-notes-empty">Suggestions appear as you type.</p>
-                )}
-                {liveQuery.length >= 2 && searchHits.length === 0 ? (
-                  <p className="course-notes-empty">No matches in this chapter.</p>
-                ) : null}
-                {searchHits.map((hit, i) => (
-                  <button
-                    key={`${hit.page}-${i}`}
-                    type="button"
-                    className="course-toc-item"
-                    onClick={() => jumpToHit(hit)}
-                  >
-                    <span>{hit.snippet}</span>
-                    <span>p.{hit.page}</span>
-                  </button>
-                ))}
-              </>
-            ) : null}
-            {panel === 'highlights' ? (
-              <>
-                {study.highlights.length === 0 ? (
-                  <p className="course-notes-empty">Select text, then choose a color.</p>
-                ) : null}
-                {study.highlights.map((h) => (
-                  <article
-                    key={`h-${h.id}`}
-                    className="course-note-card is-jump"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() =>
-                      revealInBook({ highlightId: h.id, page: h.pageNumber, text: h.text })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        revealInBook({ highlightId: h.id, page: h.pageNumber, text: h.text });
-                      }
-                    }}
-                  >
-                    {h.pageNumber ? (
-                      <span className="course-note-page">Page {h.pageNumber}</span>
-                    ) : null}
-                    <p>
-                      <mark className="course-mark" style={{ background: h.color || '#FFE66D' }}>
-                        {h.text}
-                      </mark>
+                  <p className="course-notes-kicker">Text size</p>
+                  <div ref={textSizeOptionsRef} className="course-theme-row">
+                    <button type="button" onClick={() => setFont((v) => Math.max(80, v - 10))}>
+                      A-
+                    </button>
+                    <span>{font}%</span>
+                    <button type="button" onClick={() => setFont((v) => Math.min(150, v + 10))}>
+                      A+
+                    </button>
+                  </div>
+                  <p className="course-notes-kicker">View</p>
+                  <div className="course-theme-row">
+                    <button
+                      type="button"
+                      className={bookFullscreen ? 'is-on' : ''}
+                      onClick={() => void toggleBookFullscreen()}
+                    >
+                      {bookFullscreen ? 'Exit full screen' : 'Full screen'}
+                    </button>
+                  </div>
+                </>
+              ) : null}
+              {panel === 'bookmarks' && !shelf ? (
+                <>
+                  {study.bookmarks.length === 0 ? (
+                    <p className="course-notes-empty">
+                      Tap the ribbon and choose Important, Doubt, or Revise.
                     </p>
-                    <div className="course-note-actions">
+                  ) : null}
+                  {study.bookmarks.map((b) => {
+                    const type = BOOKMARK_TYPES.find(
+                      (item) => item.id === asBookmarkType(b.markType),
+                    );
+                    return (
                       <button
+                        key={`b-${b.id}`}
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteCourseHighlight(h.id).then(loadStudy);
+                        className={`course-note-card course-bookmark-jump${printed === b.pageNumber ? ' is-on' : ''}`}
+                        onClick={() => {
+                          goToPrinted(b.pageNumber);
+                          setSheetOpen(false);
                         }}
                       >
-                        Remove
+                        <span className="course-note-page">Page {b.pageNumber}</span>
+                        <p className="course-mark-type" style={{ color: type?.color }}>
+                          {type?.label || 'Important'}
+                        </p>
                       </button>
-                    </div>
-                  </article>
-                ))}
-              </>
-            ) : null}
-            {panel === 'display' ? (
-              <>
-                <p className="course-notes-kicker">Paper</p>
-                <div className="course-theme-row">
-                  {(['paper', 'sepia', 'night'] as const).map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      className={theme === item ? 'is-on' : ''}
-                      onClick={() => setTheme(item)}
-                    >
-                      {item[0].toUpperCase() + item.slice(1)}
-                    </button>
-                  ))}
-                </div>
-                <p className="course-notes-kicker">Text size</p>
-                <div className="course-theme-row">
-                  <button type="button" onClick={() => setFont((v) => Math.max(80, v - 10))}>
-                    A-
-                  </button>
-                  <span>{font}%</span>
-                  <button type="button" onClick={() => setFont((v) => Math.min(150, v + 10))}>
-                    A+
-                  </button>
-                </div>
-                <p className="course-notes-kicker">View</p>
-                <div className="course-theme-row">
-                  <button
-                    type="button"
-                    className={bookFullscreen ? 'is-on' : ''}
-                    onClick={() => void toggleBookFullscreen()}
-                  >
-                    {bookFullscreen ? 'Exit full screen' : 'Full screen'}
-                  </button>
-                </div>
-              </>
-            ) : null}
-            {panel === 'bookmarks' && !shelf ? (
-              <>
-                {study.bookmarks.length === 0 ? (
-                  <p className="course-notes-empty">
-                    Tap the ribbon and choose Important, Doubt, or Revise.
+                    );
+                  })}
+                </>
+              ) : null}
+              {panel === 'notes' && !shelf ? (
+                <div className="course-notes-rail">{notesPanel}</div>
+              ) : null}
+              {panel === 'progress' ? (
+                <>
+                  <p className="course-notes-kicker">
+                    {toc.length
+                      ? `Topic ${topicIndex + 1} of ${toc.length}`
+                      : `Page ${index + 1} of ${pages.length}`}
                   </p>
-                ) : null}
-                {study.bookmarks.map((b) => {
-                  const type = BOOKMARK_TYPES.find(
-                    (item) => item.id === asBookmarkType(b.markType),
-                  );
-                  return (
-                    <button
-                      key={`b-${b.id}`}
-                      type="button"
-                      className={`course-note-card course-bookmark-jump${printed === b.pageNumber ? ' is-on' : ''}`}
-                      onClick={() => {
-                        goToPrinted(b.pageNumber);
-                        setSheetOpen(false);
+                  <div className="course-progress-bar">
+                    <span
+                      style={{
+                        width: `${toc.length ? ((topicIndex + 1) / toc.length) * 100 : ((index + 1) / Math.max(pages.length, 1)) * 100}%`,
                       }}
-                    >
-                      <span className="course-note-page">Page {b.pageNumber}</span>
-                      <p className="course-mark-type" style={{ color: type?.color }}>
-                        {type?.label || 'Important'}
-                      </p>
-                    </button>
-                  );
-                })}
-              </>
-            ) : null}
-            {panel === 'notes' && !shelf ? (
-              <div className="course-notes-rail">{notesPanel}</div>
-            ) : null}
-            {panel === 'progress' ? (
-              <>
-                <p className="course-notes-kicker">
-                  {toc.length
-                    ? `Topic ${topicIndex + 1} of ${toc.length}`
-                    : `Page ${index + 1} of ${pages.length}`}
-                </p>
-                <div className="course-progress-bar">
-                  <span
-                    style={{
-                      width: `${toc.length ? ((topicIndex + 1) / toc.length) * 100 : ((index + 1) / Math.max(pages.length, 1)) * 100}%`,
-                    }}
-                  />
-                </div>
-                <p className="course-notes-kicker">{toc[topicIndex]?.title || chapterTitle}</p>
-                {toc.length === 0 ? (
-                  <p className="course-notes-empty">No section headings in this chapter yet.</p>
-                ) : null}
-                {toc.map((item, i) => (
-                  <TocTopicRow
-                    key={`${item.page}-${i}`}
-                    item={item}
-                    current={i === topicIndex}
-                    done={covered.has(tocCoverKey(item))}
-                    onOpen={() => {
-                      setPracticeFullscreen(false);
-                      setIndex(indexFromPrinted(item.page));
-                    }}
-                    onToggleCovered={() => toggleCovered(item)}
-                  />
-                ))}
-              </>
-            ) : null}
-            {panel === 'check' ? (
-              quickChecks.length === 0 ? (
-                <p className="course-notes-empty">
-                  No quick check is attached to this chapter yet.
-                </p>
-              ) : (
-                quickChecks.map((item) => (
-                  <div key={item.id} className="course-quick-panel-item">
-                    <button
-                      type="button"
-                      className="course-note-page"
-                      onClick={() =>
-                        revealInBook({
-                          page: item.pageNumber,
-                          selector: '.course-quick-block',
-                          text: item.title,
-                        })
-                      }
-                    >
-                      Show in book{item.pageNumber ? ` · Page ${item.pageNumber}` : ''}
-                    </button>
-                    <CourseQuickCheck item={item} />
+                    />
                   </div>
-                ))
-              )
-            ) : null}
-            {panel === 'interact' ? (
-              <CourseInteractives
-                items={interactives}
-                activeId={activeConceptId}
-                onSelect={(id) => {
-                  setActiveConceptId(id);
-                  revealInBook({ conceptId: id });
-                }}
-              />
-            ) : null}
-          </div>
-        </aside>
-      ) : null}
-      {layout === 'phone' && sheetOpen ? (
-        <button
-          type="button"
-          className="course-reader-sheet-mask"
-          aria-label="Close panel"
-          onClick={() => setSheetOpen(false)}
-        />
-      ) : null}
-      <footer className="course-reader-dock">
-        <button
-          type="button"
-          className="course-dock-turn"
-          aria-label="Previous page"
-          disabled={atStart}
-          onClick={() => turnByDelta(-1)}
-        >
-          ‹
-        </button>
-        <div className="course-dock-track">
-          <input
-            type="range"
-            min={0}
-            max={dockMax}
-            value={dockValue}
-            onChange={(e) => goDock(Number(e.target.value))}
-            aria-label="Page"
+                  <p className="course-notes-kicker">{toc[topicIndex]?.title || chapterTitle}</p>
+                  {toc.length === 0 ? (
+                    <p className="course-notes-empty">No section headings in this chapter yet.</p>
+                  ) : null}
+                  {toc.map((item, i) => (
+                    <TocTopicRow
+                      key={`${item.page}-${i}`}
+                      item={item}
+                      current={i === topicIndex}
+                      done={covered.has(tocCoverKey(item))}
+                      onOpen={() => {
+                        setPracticeFullscreen(false);
+                        setIndex(indexFromPrinted(item.page));
+                      }}
+                      onToggleCovered={() => toggleCovered(item)}
+                    />
+                  ))}
+                </>
+              ) : null}
+              {panel === 'check' ? (
+                quickChecks.length === 0 ? (
+                  <p className="course-notes-empty">
+                    No quick check is attached to this chapter yet.
+                  </p>
+                ) : (
+                  quickChecks.map((item) => (
+                    <div key={item.id} className="course-quick-panel-item">
+                      <button
+                        type="button"
+                        className="course-note-page"
+                        onClick={() =>
+                          revealInBook({
+                            page: item.pageNumber,
+                            selector: '.course-quick-block',
+                            text: item.title,
+                          })
+                        }
+                      >
+                        Show in book{item.pageNumber ? ` · Page ${item.pageNumber}` : ''}
+                      </button>
+                      <CourseQuickCheck item={item} />
+                    </div>
+                  ))
+                )
+              ) : null}
+              {SHOW_INTERACT && panel === 'interact' ? (
+                <CourseInteractives
+                  items={interactives}
+                  activeId={activeConceptId}
+                  onSelect={(id) => {
+                    setActiveConceptId(id);
+                    revealInBook({ conceptId: id });
+                  }}
+                />
+              ) : null}
+            </div>
+          </aside>
+        ) : null}
+        {layout === 'phone' && sheetOpen ? (
+          <button
+            type="button"
+            className="course-reader-sheet-mask"
+            aria-label="Close panel"
+            onClick={() => setSheetOpen(false)}
           />
-          <span>
-            {spread
-              ? `Page ${pageMeta} of ${pages.length}`
-              : `Page ${index + 1} of ${pages.length}`}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="course-dock-turn"
-          aria-label="Next page"
-          disabled={atEnd}
-          onClick={() => turnByDelta(1)}
+        ) : null}
+        <footer className="course-reader-dock">
+          <button
+            type="button"
+            className="course-dock-turn"
+            aria-label="Previous page"
+            disabled={atStart}
+            onClick={() => turnByDelta(-1)}
+          >
+            ‹
+          </button>
+          <div className="course-dock-track">
+            <input
+              type="range"
+              min={0}
+              max={dockMax}
+              value={dockValue}
+              onChange={(e) => goDock(Number(e.target.value))}
+              aria-label="Page"
+            />
+            <span>
+              {spread
+                ? `Page ${pageMeta} of ${pages.length}`
+                : `Page ${index + 1} of ${pages.length}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="course-dock-turn"
+            aria-label="Next page"
+            disabled={atEnd}
+            onClick={() => turnByDelta(1)}
+          >
+            ›
+          </button>
+        </footer>
+      </div>
+      {notesFullscreen ? (
+        <div
+          className={
+            demoPreview ? 'course-notes-overlay' : 'course-notes-overlay onenote-read-notes'
+          }
+          role="dialog"
+          aria-modal="true"
+          aria-label="Notes"
         >
-          ›
-        </button>
-      </footer>
-    </div>
-    {notesFullscreen ? (
-      <div
-        className="course-notes-overlay onenote-read-notes"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="course-notes-overlay-title"
-      >
-        <NotesWorkspace
-          initialBookKey={bookKey || ''}
-          initialChapterSlug={chapterSlug}
-          onClose={(nextBookKey, nextChapterSlug) => {
-            setNotesFullscreen(false);
-            if (nextChapterSlug && nextChapterSlug !== chapterSlug && readBase) {
-              window.location.href = `${readBase}/read?chapter=${encodeURIComponent(nextChapterSlug)}`;
-            }
+          {demoPreview && notesPanelProps ? (
+            <CourseNotesPanel
+              {...notesPanelProps}
+              fullScreen
+              variant="page"
+              onClose={() => setNotesFullscreen(false)}
+            />
+          ) : (
+            <NotesWorkspace
+              initialBookKey={bookKey || ''}
+              initialChapterSlug={chapterSlug}
+              onClose={(nextBookKey, nextChapterSlug) => {
+                setNotesFullscreen(false);
+                if (nextChapterSlug && nextChapterSlug !== chapterSlug && readBase) {
+                  window.location.href = `${readBase}/read?chapter=${encodeURIComponent(nextChapterSlug)}`;
+                }
+              }}
+            />
+          )}
+        </div>
+      ) : null}
+      {tutorial.open ? (
+        <ReaderTutorial
+          close={closeTutorial}
+          compact={!shelf}
+          preview={demoPreview}
+          showTools={setSheetOpen}
+          closeFlashcards={() => setFlashDeckOpen(false)}
+          targets={{
+            contents: () => contentsRef.current,
+            notes: () => notesRef.current,
+            highlights: () => highlightsRef.current,
+            bookmarks: () =>
+              bookRef.current?.querySelector<HTMLElement>('.course-book-ribbon') ?? bookRef.current,
+            flashcards: () => flashDeckRef.current ?? flashcardsRef.current,
+            display: () => textSizeOptionsRef.current ?? displayRef.current,
+            fullscreen: () => fullscreenRef.current,
+            theme: () => themeOptionsRef.current ?? themeRef.current,
+            passage: () => bookRef.current,
+            quickCheck: pageCheck ? () => quickCheckRef.current : undefined,
+            progress: () => progressRef.current,
+            practice: chapterId ? () => practiceRef.current : undefined,
           }}
         />
-      </div>
-    ) : null}
+      ) : null}
     </>
   );
 }

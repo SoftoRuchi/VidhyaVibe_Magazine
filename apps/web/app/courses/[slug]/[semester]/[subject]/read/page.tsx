@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import React from 'react';
 import { CourseAccessBlocked } from '../../../../../../components/CourseBrowse';
+import DemoBookPurchaseModal from '../../../../../../components/DemoBookPurchaseModal';
 import { useAuth } from '../../../../../../lib/authContext';
 import { compareChapters } from '../../../../../../lib/courseChapters';
 import {
@@ -25,7 +26,7 @@ import CourseBookReader from './CourseBookReader';
 export default function CourseReadPage() {
   const params = useParams();
   const search = useSearchParams();
-  const { loggedIn, loading: authLoading } = useAuth();
+  const { loggedIn, isDemo, loading: authLoading, accountId } = useAuth();
   const slug = String(params?.slug || '');
   const semesterParam = String(params?.semester || '');
   const subjectSlug = String(params?.subject || '');
@@ -38,6 +39,8 @@ export default function CourseReadPage() {
   const [loading, setLoading] = React.useState(true);
   const [needLogin, setNeedLogin] = React.useState(false);
   const [accessError, setAccessError] = React.useState('');
+  const [locked, setLocked] = React.useState(false);
+  const [purchasePromptOpen, setPurchasePromptOpen] = React.useState(false);
   const [sessionBlocked, setSessionBlocked] = React.useState('');
   const [blockedSubjectId, setBlockedSubjectId] = React.useState<number | null>(null);
   const pageRef = React.useRef<number | undefined>(
@@ -59,6 +62,14 @@ export default function CourseReadPage() {
       return;
     }
     if (!slug || !number || !subjectSlug) return;
+    setLoading(true);
+    setNeedLogin(false);
+    setLocked(false);
+    setAccessError('');
+    setSessionBlocked('');
+    setBlockedSubjectId(null);
+    setSubject(null);
+    setChapter(null);
     let cancelled = false;
     (async () => {
       try {
@@ -74,20 +85,33 @@ export default function CourseReadPage() {
             if (!cancelled) setSubject(sub);
             return;
           }
+          if (chMeta.locked) {
+            if (!cancelled) setLocked(true);
+            return;
+          }
           const ch = await fetchChapter(chMeta.id);
           if (cancelled) return;
           setSubject(sub);
           setChapter(ch);
           const idx = chapters.findIndex((c: any) => c.id === chMeta.id);
           const percent = chapters.length ? Math.round(((idx + 1) / chapters.length) * 100) : 0;
-          saveCourseProgress({ subjectId: sub.id, chapterId: chMeta.id, percent }).catch(() => {});
+          if (!sub.isDemo)
+            saveCourseProgress({ subjectId: sub.id, chapterId: chMeta.id, percent }).catch(
+              () => {},
+            );
         } catch (e: any) {
-          if (e?.response?.status === 401) setNeedLogin(true);
+          if (cancelled) return;
+          if (e?.response?.data?.error === 'chapter_locked') setLocked(true);
+          else if (e?.response?.status === 401) setNeedLogin(true);
           else if (e?.response?.status === 403) {
             setBlockedSubjectId(match.id);
             setAccessError(courseAccessMessage(e) || 'You do not have access to this book.');
+          } else {
+            setAccessError('Could not load this chapter.');
           }
         }
+      } catch {
+        if (!cancelled) setAccessError('Could not load this book.');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -98,7 +122,7 @@ export default function CourseReadPage() {
   }, [authLoading, loggedIn, slug, number, subjectSlug, chapterSlug]);
 
   React.useEffect(() => {
-    if (!subject?.id || !chapter?.id) return;
+    if (!subject?.id || !chapter?.id || subject.isDemo) return;
     let sessionId: number | null = null;
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -171,6 +195,34 @@ export default function CourseReadPage() {
       </main>
     );
   }
+  if (locked) {
+    const bookHref = `/courses/${slug}/sem-${number}/${subjectSlug}`;
+    return (
+      <main className="container" style={{ padding: 48 }}>
+        <h1>Chapter locked</h1>
+        <p>Sign in or create a personal account to purchase the complete book.</p>
+        {isDemo ? (
+          <>
+            <Button type="primary" onClick={() => setPurchasePromptOpen(true)}>
+              Unlock full book
+            </Button>
+            <DemoBookPurchaseModal
+              open={purchasePromptOpen}
+              onClose={() => setPurchasePromptOpen(false)}
+              purchasePath={`${bookHref}/buy`}
+            />
+          </>
+        ) : (
+          <Link href={`/login?redirect=${encodeURIComponent(`${bookHref}/buy`)}`}>
+            <Button type="primary">Unlock full book</Button>
+          </Link>
+        )}
+        <p>
+          <Link href={bookHref}>Back to chapters</Link>
+        </p>
+      </main>
+    );
+  }
   if (accessError) {
     return (
       <CourseAccessBlocked
@@ -215,7 +267,8 @@ export default function CourseReadPage() {
   return (
     <main className="course-reader-page">
       <CourseBookReader
-        key={chapter.id}
+        key={`${accountId ?? 'reader'}:${chapter.id}`}
+        demoPreview={Boolean(subject.isDemo)}
         html={chapter.content || ''}
         header={`${subject.course.name} · ${subject.semester.title}`}
         chapterTitle={chapter.title}
@@ -224,9 +277,9 @@ export default function CourseReadPage() {
         readBase={base}
         chapterSlug={chapter.slug}
         bookKey={`${slug}:${number}:${subject.slug}`}
-        chapters={(chapters as { slug: string; title: string }[]).map((c) => ({
+        chapters={(chapters as { slug: string; title: string; locked?: boolean }[]).map((c) => ({
           slug: c.slug,
-          title: c.title,
+          title: c.locked ? `${c.title} (Locked)` : c.title,
         }))}
         notesHref={`${base}/notes?chapter=${encodeURIComponent(chapter.slug)}`}
         practiceHref={practiceActs.length > 0 ? `${base}/quiz?chapter=${chapter.slug}` : null}
@@ -237,7 +290,11 @@ export default function CourseReadPage() {
           null
         }
         prevChapter={prev ? { slug: prev.slug, title: prev.title } : null}
-        nextChapter={next ? { slug: next.slug, title: next.title } : null}
+        nextChapter={
+          next
+            ? { slug: next.slug, title: next.locked ? `${next.title} (Locked)` : next.title }
+            : null
+        }
         startPage={chapter.startPage || 1}
         chapterId={chapter.id}
         initialPage={Number.isFinite(pageParam) && pageParam > 0 ? pageParam : undefined}

@@ -335,8 +335,8 @@ export function CourseBookTile({
         </Link>
         {subtitle ? <small>{subtitle}</small> : null}
         <div className="vv-course-tile-actions">
-          <Link href={href} className="vv-course-btn is-ghost">
-            View book
+          <Link href={href} className="vv-course-btn is-ghost" data-reader-tour="view-book">
+            View Book
           </Link>
           {!owned && subscribeHref ? (
             <Link href={subscribeHref} className="vv-course-btn is-subscribe">

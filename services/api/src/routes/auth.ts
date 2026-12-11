@@ -19,6 +19,7 @@ import {
   loginRateLimiter,
 } from '../middleware/rateLimiter';
 import { endReadingSessionsForUser } from '../services/bookAccess';
+import { isDemoEmail } from '../services/demoAccounts';
 import { upsertGuestBuyer } from '../services/guestBuyer';
 import { createLoginOtp, findUserByLoginIdentifier, verifyLoginOtp } from '../services/loginOtp';
 import {
@@ -63,6 +64,7 @@ async function loadUserWithGuardians(conn: any, userId: number) {
     phone: u.phone,
     deliveryAddress: u.deliveryAddress,
     isAdmin: rowIsAdmin(u),
+    isDemo: isDemoEmail(u.email),
     guardians: gRows || [],
   };
 }
@@ -148,7 +150,7 @@ async function issueAuthTokens(
     refresh_token: refreshToken,
     token_type: 'bearer',
     expires_in: getAccessExpiresSeconds(),
-    user: { id: user.id, email: user.email, isAdmin },
+    user: { id: user.id, email: user.email, isAdmin, isDemo: isDemoEmail(user.email) },
   });
 }
 
@@ -157,6 +159,11 @@ router.use(cookieParser());
 // Parent registration: create user + at least one guardian (child info added after login)
 router.post('/register', async (req, res) => {
   const { email, password, name, phone, guardians, relation, deliveryAddress } = req.body;
+  if (typeof email === 'string' && isDemoEmail(email.trim())) {
+    return res
+      .status(400)
+      .json({ error: 'personal_email_required', message: 'Enter your personal email address.' });
+  }
   if (!email || !password) {
     return res.status(400).json({ error: 'email_and_password_required' });
   }
@@ -274,6 +281,11 @@ router.post('/guest-checkout', guestCheckoutRateLimiter, async (req, res) => {
     return res
       .status(400)
       .json({ error: 'email_required', message: 'Please enter a valid email address.' });
+  }
+  if (isDemoEmail(email)) {
+    return res
+      .status(400)
+      .json({ error: 'personal_email_required', message: 'Enter your personal email address.' });
   }
   if (phoneDigits.length < 10) {
     return res
@@ -633,6 +645,8 @@ router.put('/me', async (req, res) => {
     const payload: any = verifyAccessToken(token);
     const userId = Number(payload?.sub);
     if (!userId) return res.status(401).json({ error: 'invalid_token' });
+    const [users]: any = await conn.query('SELECT email FROM users WHERE id = ?', [userId]);
+    if (isDemoEmail(users[0]?.email)) return res.status(403).json({ error: 'demo_read_only' });
     const { name, phone, deliveryAddress } = req.body;
     const hasDeliveryAddress = Object.prototype.hasOwnProperty.call(
       req.body || {},
@@ -699,6 +713,8 @@ router.post('/change-password', async (req, res) => {
     const payload: any = verifyAccessToken(parts[1]);
     const userId = Number(payload?.sub);
     if (!userId) return res.status(401).json({ error: 'invalid_token' });
+    const [users]: any = await query('SELECT email FROM users WHERE id = ?', [userId]);
+    if (isDemoEmail(users[0]?.email)) return res.status(403).json({ error: 'demo_read_only' });
     await changePassword({ userId, currentPassword, newPassword });
     res.json({ ok: true, message: 'Password updated successfully' });
   } catch (e: any) {

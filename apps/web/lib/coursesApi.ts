@@ -434,6 +434,7 @@ export type EntitledBook = {
   lastChapterTitle?: string | null;
   lastPageNumber?: number | null;
   lastReadAt?: string | null;
+  sampleChapters?: number;
 };
 
 export function bookAccessLabel(model?: string | null) {

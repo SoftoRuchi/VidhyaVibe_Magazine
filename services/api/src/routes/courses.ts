@@ -19,6 +19,7 @@ import {
   releaseReadingSession,
   resolveEntitlement,
 } from '../services/bookAccess';
+import { demoSampleCount, isDemoEmail } from '../services/demoAccounts';
 import { ensureShippingAddress } from '../services/guestBuyer';
 import { publicFileUrlForKey, rewriteCourseAssetUrls } from '../utils/courseAssets';
 import { compareChapters } from '../utils/courseChapters';
@@ -263,6 +264,28 @@ router.get('/continue', requireAuth, async (req: AuthRequest, res) => {
 /** GET /api/courses/my-books — textbooks this user may open */
 router.get('/my-books', requireAuth, async (req: AuthRequest, res) => {
   try {
+    if (isDemoEmail(req.user?.email)) {
+      const [books]: any = await query(
+        `SELECT s.id, s.name, s.slug, c.name AS courseName, c.slug AS courseSlug,
+                sem.number AS semesterNumber, s.cover_key AS coverKey, b.sample_chapters AS sampleChapters,
+                (SELECT COUNT(*) FROM course_chapters ch WHERE ch.subject_id = s.id) AS chapterCount
+         FROM demo_account_books b
+         JOIN course_subjects s ON s.id = b.subject_id
+         JOIN course_semesters sem ON sem.id = s.semester_id
+         JOIN courses c ON c.id = sem.course_id
+         WHERE b.user_id = ? AND ${publishedSubjectSql('s')} AND ${publishedCourseSql('c')}
+         ORDER BY c.name, sem.number, s.name`,
+        [req.user!.id],
+      );
+      return res.json({
+        isDemo: true,
+        books: books.map((book: any) => ({
+          ...book,
+          sampleChapters: demoSampleCount(Number(book.sampleChapters), Number(book.chapterCount)),
+          href: bookHref(book.courseSlug, Number(book.semesterNumber), book.slug),
+        })),
+      });
+    }
     const books = await listEntitledBooks(Number(req.user!.id));
     res.json({ books });
   } catch (e: any) {
@@ -336,8 +359,10 @@ router.get('/subjects/:id/offer', optionalAuth, async (req: AuthRequest, res) =>
     let accessModel: string | null = null;
     if (userId) {
       const ent = await resolveEntitlement(userId, id, req.user?.isAdmin);
-      canRead = !!ent.allowed;
-      accessModel = canRead ? ent.accessModel : null;
+      if (ent.accessModel === 'DEMO' && !ent.allowed)
+        return res.status(404).json({ error: 'not_found' });
+      canRead = !!ent.allowed && ent.accessModel !== 'DEMO';
+      accessModel = ent.allowed ? ent.accessModel : null;
     }
     const ebook = salePrice(studentList(s, 'EBOOK'), s.discountPct);
     const physical = salePrice(studentList(s, 'POD'), s.discountPct);
@@ -623,6 +648,10 @@ router.get('/subjects/:id', requireSubjectAccess, async (req: AuthRequest, res) 
       [req.user!.id, id],
     );
 
+    const entitlement = res.locals.bookEntitlement;
+    const isDemo = entitlement.accessModel === 'DEMO';
+    const sampleCount = demoSampleCount(entitlement.sampleChapters ?? 0, chapters.length);
+    const hasBookPdf = Boolean(s.fileKey) && !isDemo;
     res.json({
       id: n(s.id),
       name: s.name,
@@ -634,8 +663,9 @@ router.get('/subjects/:id', requireSubjectAccess, async (req: AuthRequest, res) 
       frontCoverUrl: s.coverKey ? publicFileUrlForKey(s.coverKey) : null,
       backCoverUrl: s.backCoverKey ? publicFileUrlForKey(s.backCoverKey) : null,
       pages: s.pages != null ? n(s.pages) : null,
-      hasBookPdf: !!s.fileKey,
-      pdfUrl: s.fileKey ? `/api/courses/subjects/${id}/pdf` : null,
+      isDemo,
+      hasBookPdf,
+      pdfUrl: hasBookPdf ? `/api/courses/subjects/${id}/pdf` : null,
       sortOrder: n(s.sortOrder),
       course: {
         id: n(s.courseId),
@@ -648,7 +678,8 @@ router.get('/subjects/:id', requireSubjectAccess, async (req: AuthRequest, res) 
         number: n(s.semesterNumber),
         title: s.semesterTitle,
       },
-      chapters: (chapters || []).sort(compareChapters).map((ch: any) => ({
+      chapters: (chapters || []).sort(compareChapters).map((ch: any, index: number) => ({
+        locked: isDemo && index >= sampleCount,
         id: n(ch.id),
         title: ch.title,
         slug: ch.slug,
@@ -673,6 +704,14 @@ router.get('/subjects/:id', requireSubjectAccess, async (req: AuthRequest, res) 
 
 /** GET /api/courses/subjects/:id/pdf */
 router.get('/subjects/:id/pdf', requireSubjectAccess, async (req, res) => {
+  if (res.locals.bookEntitlement.accessModel === 'DEMO') {
+    return res
+      .status(403)
+      .json({
+        error: 'chapter_locked',
+        message: 'The complete book PDF is unavailable in the demo.',
+      });
+  }
   const id = n(req.params.id);
   try {
     const [rows]: any = await query(
@@ -763,6 +802,7 @@ router.get('/chapters/:id', requireChapterAccess, async (req, res) => {
       sortOrder: n(a.sortOrder),
     }));
 
+    const hasBookPdf = Boolean(ch.fileKey) && res.locals.bookEntitlement.accessModel !== 'DEMO';
     res.json({
       id: n(ch.id),
       title: ch.title,
@@ -778,8 +818,8 @@ router.get('/chapters/:id', requireChapterAccess, async (req, res) => {
         id: n(ch.subjectId),
         name: ch.subjectName,
         slug: ch.subjectSlug,
-        hasBookPdf: !!ch.fileKey,
-        pdfUrl: ch.fileKey ? `/api/courses/subjects/${n(ch.subjectId)}/pdf` : null,
+        hasBookPdf,
+        pdfUrl: hasBookPdf ? `/api/courses/subjects/${n(ch.subjectId)}/pdf` : null,
         frontCoverUrl: ch.coverKey ? publicFileUrlForKey(ch.coverKey) : null,
         backCoverUrl: ch.backCoverKey ? publicFileUrlForKey(ch.backCoverKey) : null,
       },
@@ -891,6 +931,7 @@ router.get('/:slug/catalog', optionalAuth, async (req: AuthRequest, res) => {
       let accessModel: string | null = null;
       if (userId) {
         const ent = await resolveEntitlement(userId, n(s.id), req.user?.isAdmin);
+        if (ent.accessModel === 'DEMO' && !ent.allowed) continue;
         canRead = !!ent.allowed;
         accessModel = canRead ? ent.accessModel : null;
       }
@@ -995,7 +1036,7 @@ router.get('/:slug/semesters/:n', optionalAuth, async (req: AuthRequest, res) =>
 
     const [subjects]: any = await query(
       `SELECT s.id, s.name, s.slug, s.description, s.syllabus_code AS syllabusCode,
-              s.cover_key AS coverKey, s.file_key AS fileKey, s.sort_order AS sortOrder,
+              s.cover_key AS coverKey, s.sample_key AS sampleKey, s.file_key AS fileKey, s.sort_order AS sortOrder,
               s.price, s.physical_price AS physicalPrice, s.both_price AS bothPrice,
               s.discount_pct AS discountPct,
               (SELECT COUNT(*) FROM course_chapters ch WHERE ch.subject_id = s.id) AS chapterCount
@@ -1015,9 +1056,11 @@ router.get('/:slug/semesters/:n', optionalAuth, async (req: AuthRequest, res) =>
       let accessModel: string | null = null;
       if (userId) {
         const ent = await resolveEntitlement(userId, n(s.id), req.user?.isAdmin);
+        if (ent.accessModel === 'DEMO' && !ent.allowed) continue;
         canRead = !!ent.allowed;
         accessModel = canRead ? ent.accessModel : null;
       }
+      const sampleKey = accessModel !== 'DEMO' && s.sampleKey !== s.fileKey ? s.sampleKey : null;
       const priced = [ebook.price, physical.price, both.price].some(
         (amount) => amount != null && amount > 0,
       );
@@ -1035,8 +1078,8 @@ router.get('/:slug/semesters/:n', optionalAuth, async (req: AuthRequest, res) =>
         ebookPrice: ebook.price,
         physicalPrice: physical.price,
         bothPrice: both.price,
-        hasSample: !!s.fileKey,
-        sampleUrl: s.fileKey ? publicFileUrlForKey(s.fileKey) : null,
+        hasSample: Boolean(sampleKey),
+        sampleUrl: sampleKey ? publicFileUrlForKey(sampleKey) : null,
         chapterCount: n(s.chapterCount),
         canRead,
         purchasable: !canRead && priced,

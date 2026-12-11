@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken } from '../auth/jwt';
 import { rowIsAdmin } from '../auth/userFlags';
 import { getPool } from '../db';
+import { isDemoEmail } from '../services/demoAccounts';
 
 export interface AuthRequest extends Request {
   user?: { id: number; email?: string; isAdmin?: boolean };
@@ -51,6 +52,15 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     );
     const u = rows[0];
     if (!u) return res.status(401).json({ error: 'user_not_found' });
+    if (isDemoEmail(u.email)) {
+      if (req.method !== 'GET' || req.baseUrl !== '/api/courses') {
+        return res.status(403).json({
+          error: 'demo_read_only',
+          message: 'Use a personal account to make purchases or changes.',
+        });
+      }
+      res.set('Cache-Control', 'private, no-store');
+    }
     req.user = { id: u.id, email: u.email, isAdmin: rowIsAdmin(u) };
     next();
   } catch (e: unknown) {

@@ -24,7 +24,10 @@ export default function SignupPage() {
 
       await axios.post('/api/auth/register', payload);
       message.success('Account created! Log in to add your children.');
-      window.location.href = '/login';
+      const redirect = new URLSearchParams(window.location.search).get('redirect');
+      window.location.href = redirect
+        ? `/login?redirect=${encodeURIComponent(redirect)}`
+        : '/login';
     } catch (error: any) {
       const data = error.response?.data;
       const msg =

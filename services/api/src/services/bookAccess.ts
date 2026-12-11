@@ -1,10 +1,11 @@
 import crypto from 'crypto';
 import { hashPassword } from '../auth/password';
 import { getPool, query } from '../db';
+import { demoBookAccess, isDemoEmail } from './demoAccounts';
 import { resolveUpiVpa } from './emailSettings';
 import { sendStudentLoginCredentials } from './notifications';
 
-export type AccessModel = 'BOOK_BANK' | 'LIBRARY' | 'INDIVIDUAL' | 'ADMIN' | 'OPEN';
+export type AccessModel = 'BOOK_BANK' | 'LIBRARY' | 'INDIVIDUAL' | 'ADMIN' | 'OPEN' | 'DEMO';
 
 const STALE_SECONDS = 120;
 
@@ -193,7 +194,7 @@ async function ensureBookAccessTablesInner() {
     ['book_license_lots', 'payment_status', 'VARCHAR(16) NULL'],
     ['book_license_lots', 'payment_sent_at', 'DATETIME(3) NULL'],
     ['book_license_lots', 'rp_order_id', 'VARCHAR(64) NULL'],
-    ['book_orders', 'delivery_format', "VARCHAR(16) NULL"],
+    ['book_orders', 'delivery_format', 'VARCHAR(16) NULL'],
     ['book_orders', 'ship_line', 'VARCHAR(500) NULL'],
     ['book_orders', 'ship_city', 'VARCHAR(120) NULL'],
     ['book_orders', 'ship_state', 'VARCHAR(120) NULL'],
@@ -224,7 +225,10 @@ export function parseDiscountPct(v: unknown): number | null {
   return Math.round(Math.min(100, pct) * 100) / 100;
 }
 
-export function applyListDiscount(list: number | null | undefined, discountPct?: number | null): number | null {
+export function applyListDiscount(
+  list: number | null | undefined,
+  discountPct?: number | null,
+): number | null {
   if (list == null || !Number.isFinite(list)) return null;
   const pct = Number(discountPct);
   if (!Number.isFinite(pct) || pct <= 0) return Math.round(list * 100) / 100;
@@ -232,31 +236,56 @@ export function applyListDiscount(list: number | null | undefined, discountPct?:
   return Math.round(list * (1 - cut / 100) * 100) / 100;
 }
 
-export async function grantIndividualLicense(opts: {
+type IndividualLicense = {
   userId: number;
   subjectId: number;
   notes?: string | null;
-}): Promise<{ lotId: number; purchaseCode: string; created: boolean }> {
+};
+
+export function grantIndividualLicense(opts: IndividualLicense) {
+  return bookTransaction((conn) => grantIndividualLicenseInTransaction(conn, opts));
+}
+
+type BookConnection = Awaited<ReturnType<ReturnType<typeof getPool>['getConnection']>>;
+
+async function bookTransaction<T>(run: (conn: BookConnection) => Promise<T>): Promise<T> {
   await ensureBookAccessTables();
-  const [dup]: any = await query(
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await run(conn);
+    await conn.commit();
+    return result;
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
+async function grantIndividualLicenseInTransaction(conn: BookConnection, opts: IndividualLicense) {
+  await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [opts.userId]);
+  const [dup]: any = await conn.query(
     `SELECT id, purchase_code AS purchaseCode
      FROM book_license_lots
      WHERE user_id = ? AND subject_id = ? AND access_model = 'INDIVIDUAL' AND status = 'ACTIVE'
-     LIMIT 1`,
+       AND (starts_at IS NULL OR starts_at <= NOW(3)) AND (ends_at IS NULL OR ends_at >= NOW(3))
+     LIMIT 1 FOR UPDATE`,
     [opts.userId, opts.subjectId],
   );
   if (dup?.[0]) {
     return { lotId: n(dup[0].id), purchaseCode: String(dup[0].purchaseCode || ''), created: false };
   }
   const purchaseCode = makePurchaseCode('INDIVIDUAL', null, opts.subjectId);
-  const [ins]: any = await query(
+  const [insert]: any = await conn.query(
     `INSERT INTO book_license_lots
       (subject_id, access_model, user_id, seat_count, purchase_code, status, notes, created_at, updated_at)
      VALUES (?, 'INDIVIDUAL', ?, 1, ?, 'ACTIVE', ?, NOW(3), NOW(3))`,
     [opts.subjectId, opts.userId, purchaseCode, opts.notes || null],
   );
-  const lotId = n(ins.insertId);
-  await query(
+  const lotId = n(insert.insertId);
+  await conn.query(
     `INSERT INTO book_license_seats (lot_id, user_id, created_at) VALUES (?, ?, NOW(3))
      ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`,
     [lotId, opts.userId],
@@ -418,25 +447,17 @@ export async function confirmBookRazorpayPayment(opts: {
   razorpay_order_id: string;
   razorpay_signature: string;
 }) {
-  await ensureBookAccessTables();
   const keySecret = process.env.RAZORPAY_KEY_SECRET;
   if (!keySecret)
     throw new BookAccessError('razorpay_credentials_missing', 'Payment is not configured.', 400);
 
-  const pool = getPool();
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  return bookTransaction(async (conn) => {
     const [rows]: any = await conn.query(
       `SELECT * FROM book_orders WHERE id = ? AND user_id = ? AND subject_id = ? LIMIT 1 FOR UPDATE`,
       [opts.orderId, opts.userId, opts.subjectId],
     );
     const order = rows?.[0];
     if (!order) throw new BookAccessError('order_not_found', 'Order not found.', 404);
-    if (order.status === 'PAID') {
-      await conn.commit();
-      return { alreadyPaid: true, purchaseCode: order.purchase_code, lotId: order.lot_id };
-    }
     if (!order.rp_order_id || String(order.rp_order_id) !== String(opts.razorpay_order_id)) {
       throw new BookAccessError('rp_order_mismatch', 'Payment does not match this order.', 400);
     }
@@ -445,30 +466,22 @@ export async function confirmBookRazorpayPayment(opts: {
     if (expected !== opts.razorpay_signature) {
       throw new BookAccessError('invalid_signature', 'Could not verify the payment.', 400);
     }
-    await conn.commit();
-  } catch (e) {
-    try {
-      await conn.rollback();
-    } catch {
-      /* ignore */
+    if (order.status === 'PAID') {
+      return { alreadyPaid: true, purchaseCode: order.purchase_code, lotId: order.lot_id };
     }
-    throw e;
-  } finally {
-    conn.release();
-  }
-
-  const granted = await grantIndividualLicense({
-    userId: opts.userId,
-    subjectId: opts.subjectId,
-    notes: `Razorpay ${opts.razorpay_payment_id}`,
+    const granted = await grantIndividualLicenseInTransaction(conn, {
+      userId: opts.userId,
+      subjectId: opts.subjectId,
+      notes: `Razorpay ${opts.razorpay_payment_id}`,
+    });
+    await conn.query(
+      `UPDATE book_orders
+       SET status = 'PAID', rp_payment_id = ?, lot_id = ?, purchase_code = ?, paid_at = NOW(3)
+       WHERE id = ?`,
+      [opts.razorpay_payment_id, granted.lotId, granted.purchaseCode, opts.orderId],
+    );
+    return { alreadyPaid: false, purchaseCode: granted.purchaseCode, lotId: granted.lotId };
   });
-  await query(
-    `UPDATE book_orders
-     SET status = 'PAID', rp_payment_id = ?, lot_id = ?, purchase_code = ?, paid_at = NOW(3)
-     WHERE id = ?`,
-    [opts.razorpay_payment_id, granted.lotId, granted.purchaseCode, opts.orderId],
-  );
-  return { alreadyPaid: false, purchaseCode: granted.purchaseCode, lotId: granted.lotId };
 }
 
 export async function attachBookOrderProof(opts: {
@@ -493,40 +506,39 @@ export async function attachBookOrderProof(opts: {
 }
 
 export async function verifyBookOrderProof(proofId: number, adminId: number) {
-  await ensureBookAccessTables();
-  const [pRows]: any = await query(
-    `SELECT p.id, p.order_id AS orderId, p.verified, o.user_id AS userId, o.subject_id AS subjectId, o.status
-     FROM book_order_proofs p
-     INNER JOIN book_orders o ON o.id = p.order_id
-     WHERE p.id = ? LIMIT 1`,
-    [proofId],
-  );
-  const proof = pRows?.[0];
-  if (!proof) throw new BookAccessError('proof_not_found', 'Proof not found.', 404);
-  if (proof.verified) return { alreadyVerified: true };
-  if (proof.status === 'PAID') {
-    await query(
+  return bookTransaction(async (conn) => {
+    const [rows]: any = await conn.query(
+      `SELECT p.verified, o.id AS orderId, o.user_id AS userId, o.subject_id AS subjectId, o.status
+       FROM book_order_proofs p
+       INNER JOIN book_orders o ON o.id = p.order_id
+       WHERE p.id = ? LIMIT 1 FOR UPDATE`,
+      [proofId],
+    );
+    const proof = rows?.[0];
+    if (!proof) throw new BookAccessError('proof_not_found', 'Proof not found.', 404);
+    if (proof.verified) return { alreadyVerified: true };
+
+    const alreadyPaid = proof.status === 'PAID';
+    let grant;
+    if (!alreadyPaid) {
+      grant = await grantIndividualLicenseInTransaction(conn, {
+        userId: n(proof.userId),
+        subjectId: n(proof.subjectId),
+        notes: `UPI proof ${proofId}`,
+      });
+      await conn.query(
+        `UPDATE book_orders
+         SET status = 'PAID', lot_id = ?, purchase_code = ?, paid_at = NOW(3)
+         WHERE id = ?`,
+        [grant.lotId, grant.purchaseCode, proof.orderId],
+      );
+    }
+    await conn.query(
       `UPDATE book_order_proofs SET verified = 1, verified_by = ?, verified_at = NOW(3) WHERE id = ?`,
       [adminId, proofId],
     );
-    return { alreadyPaid: true };
-  }
-  const granted = await grantIndividualLicense({
-    userId: n(proof.userId),
-    subjectId: n(proof.subjectId),
-    notes: `UPI proof ${proofId}`,
+    return grant ? { purchaseCode: grant.purchaseCode, lotId: grant.lotId } : { alreadyPaid };
   });
-  await query(
-    `UPDATE book_orders
-     SET status = 'PAID', lot_id = ?, purchase_code = ?, paid_at = NOW(3)
-     WHERE id = ?`,
-    [granted.lotId, granted.purchaseCode, n(proof.orderId)],
-  );
-  await query(
-    `UPDATE book_order_proofs SET verified = 1, verified_by = ?, verified_at = NOW(3) WHERE id = ?`,
-    [adminId, proofId],
-  );
-  return { purchaseCode: granted.purchaseCode, lotId: granted.lotId };
 }
 
 export function makePurchaseCode(
@@ -552,6 +564,7 @@ const LOT_ACTIVE = `l.status = 'ACTIVE' AND (l.starts_at IS NULL OR l.starts_at 
 
 export type Entitlement = {
   allowed: boolean;
+  sampleChapters?: number;
   accessModel: AccessModel;
   lotId?: number;
   instituteId?: number | null;
@@ -599,13 +612,28 @@ export async function resolveEntitlement(
   isAdmin?: boolean,
 ): Promise<Entitlement> {
   await ensureBookAccessTables();
+  const [users]: any = await query('SELECT email FROM users WHERE id = ?', [userId]);
+  if (isDemoEmail(users[0]?.email)) {
+    const demo = await demoBookAccess(userId, subjectId);
+    return {
+      allowed: demo?.sampleChapters != null,
+      accessModel: 'DEMO',
+      sampleChapters: Number(demo?.sampleChapters ?? 0),
+    };
+  }
   if (isAdmin) return { allowed: true, accessModel: 'ADMIN' };
 
   const [lotCount]: any = await query(
     `SELECT COUNT(*) AS c FROM book_license_lots l WHERE l.subject_id = ? AND ${LOT_ACTIVE}`,
     [subjectId],
   );
-  if (!n(lotCount?.[0]?.c)) return { allowed: true, accessModel: 'OPEN' };
+  if (!n(lotCount?.[0]?.c)) {
+    const [previews]: any = await query(
+      'SELECT user_id FROM demo_account_books WHERE subject_id = ? LIMIT 1',
+      [subjectId],
+    );
+    return { allowed: !previews.length, accessModel: 'OPEN' };
+  }
 
   const [bank]: any = await query(
     `SELECT l.id, l.institute_id AS instituteId, l.seat_count AS seatCount

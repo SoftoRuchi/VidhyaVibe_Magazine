@@ -16,7 +16,7 @@ import { isChildAudience } from '../../lib/viewingContext';
 
 export default function MyBooksPage() {
   const router = useRouter();
-  const { loggedIn, loading: authLoading } = useAuth();
+  const { loggedIn, isDemo, loading: authLoading } = useAuth();
   const [books, setBooks] = React.useState<EntitledBook[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [needLogin, setNeedLogin] = React.useState(false);
@@ -26,7 +26,7 @@ export default function MyBooksPage() {
 
   React.useEffect(() => {
     if (authLoading) return;
-    if (isChildAudience()) {
+    if (!isDemo && isChildAudience()) {
       router.replace('/dashboard');
       return;
     }
@@ -52,7 +52,7 @@ export default function MyBooksPage() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, loggedIn, router]);
+  }, [authLoading, isDemo, loggedIn, router]);
 
   const courses = React.useMemo(() => {
     const seen = new Map<string, string>();
@@ -101,8 +101,12 @@ export default function MyBooksPage() {
     <main className="course-notes-hub">
       <header className="course-notes-hub-head">
         <p className="course-card-kicker">Study</p>
-        <h1>My books</h1>
-        <p>Every textbook you can open — book bank, library, or a book you bought.</p>
+        <h1>Library</h1>
+        <p>
+          {isDemo
+            ? 'Explore the textbooks available to preview.'
+            : 'Every textbook you can open — book bank, library, or a book you bought.'}
+        </p>
       </header>
 
       <div className="course-notes-filters">
@@ -126,6 +130,7 @@ export default function MyBooksPage() {
           ))}
         </select>
         <select
+          hidden={isDemo}
           value={model}
           onChange={(e) => setModel(e.target.value)}
           aria-label="Filter by access"
@@ -140,20 +145,24 @@ export default function MyBooksPage() {
       </div>
 
       {!filtered.length ? (
-        <Empty
-          description={
-            books.length
-              ? 'No books match these filters.'
-              : 'No licensed textbooks yet. Browse a course to subscribe, or use a college license.'
-          }
-        >
-          <Link href="/courses" className="course-note-save" style={{ marginRight: 8 }}>
-            Browse courses
-          </Link>
-          <Link href="/courses" className="vv-course-btn is-subscribe">
-            Subscribe
-          </Link>
-        </Empty>
+        <div data-reader-tour="books-empty">
+          <Empty
+            description={
+              books.length
+                ? 'No books match these filters.'
+                : isDemo
+                  ? 'No textbooks are available to preview.'
+                  : 'No licensed textbooks yet. Browse a course to subscribe, or use a college license.'
+            }
+          >
+            <Link href="/courses" className="course-note-save" style={{ marginRight: 8 }}>
+              Browse courses
+            </Link>
+            <Link href="/courses" className="vv-course-btn is-subscribe">
+              Subscribe
+            </Link>
+          </Empty>
+        </div>
       ) : (
         <CourseGrid variant="book">
           {filtered.map((book) => (
@@ -174,7 +183,11 @@ export default function MyBooksPage() {
               href={book.href}
               seed={book.id}
               owned
-              tag={bookAccessLabel(book.accessModel)}
+              tag={
+                book.sampleChapters === undefined
+                  ? bookAccessLabel(book.accessModel)
+                  : `${book.sampleChapters} sample ${book.sampleChapters === 1 ? 'chapter' : 'chapters'}`
+              }
             />
           ))}
         </CourseGrid>

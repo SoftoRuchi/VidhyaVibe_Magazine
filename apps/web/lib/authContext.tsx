@@ -11,6 +11,8 @@ interface AuthContextValue {
   loggedIn: boolean;
   loading: boolean;
   welcomeName: string;
+  accountId: string | null;
+  isDemo: boolean;
   refreshAuth: () => Promise<void>;
   clearAuth: () => void;
 }
@@ -41,21 +43,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loggedIn, setLoggedIn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [welcomeName, setWelcomeName] = useState('');
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [isDemo, setIsDemo] = useState(false);
 
   const clearAuth = useCallback(() => {
     setLoggedIn(false);
+    setAccountId(null);
+    setIsDemo(false);
     setWelcomeName('');
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    onSessionExpired(() => {
-      setLoggedIn(false);
-      setWelcomeName('');
-      setLoading(false);
-    });
+    onSessionExpired(clearAuth);
     return () => onSessionExpired(null);
-  }, []);
+  }, [clearAuth]);
 
   const refreshAuth = useCallback(async () => {
     initAxiosClients();
@@ -69,6 +71,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const { data } = await api.get('/api/auth/me');
+      setAccountId(data?.id == null ? null : String(data.id));
+      setIsDemo(Boolean(data?.isDemo));
       setLoggedIn(true);
       if (isChildAudience()) {
         setWelcomeName(getSelectedReaderName() || 'Reader');
@@ -96,8 +100,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshAuth]);
 
   const value = useMemo(
-    () => ({ loggedIn, loading, welcomeName, refreshAuth, clearAuth }),
-    [loggedIn, loading, welcomeName, refreshAuth, clearAuth],
+    () => ({ loggedIn, loading, welcomeName, accountId, isDemo, refreshAuth, clearAuth }),
+    [loggedIn, loading, welcomeName, accountId, isDemo, refreshAuth, clearAuth],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

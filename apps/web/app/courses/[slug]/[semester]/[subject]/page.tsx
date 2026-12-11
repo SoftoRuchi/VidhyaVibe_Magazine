@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import React from 'react';
 import { CourseCover, CourseEmpty } from '../../../../../components/CourseBrowse';
+import DemoBookPurchaseModal from '../../../../../components/DemoBookPurchaseModal';
 import { assetUrl, apiUrl } from '../../../../../lib/apiBase';
 import { useAuth } from '../../../../../lib/authContext';
 import { compareChapters, extractChapterNumber } from '../../../../../lib/courseChapters';
@@ -19,6 +20,7 @@ export default function SubjectPage() {
   const semesterParam = String(params?.semester || '');
   const subjectSlug = String(params?.subject || '');
   const number = Number(semesterParam.replace(/^sem-?/i, ''));
+  const [purchasePromptOpen, setPurchasePromptOpen] = React.useState(false);
   const [data, setData] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
   const [publicBook, setPublicBook] = React.useState<any>(null);
@@ -187,15 +189,35 @@ export default function SubjectPage() {
   const base = `/courses/${slug}/sem-${data.semester.number}/${data.slug}`;
   const chapters = [...(data.chapters || [])].sort(compareChapters);
   const cover = data.frontCoverUrl || (data.coverKey ? assetUrl(data.coverKey) : null);
-  const readHref = chapters[0] ? `${base}/read?chapter=${chapters[0].slug}` : `${base}/read`;
+  const unlockHref = `/login?redirect=${encodeURIComponent(`${base}/buy`)}`;
+  const firstSample = chapters.find((chapter: any) => !chapter.locked);
+  const readHref = firstSample ? `${base}/read?chapter=${firstSample.slug}` : `${base}/read`;
 
   return (
     <main className="container" style={{ padding: '24px 16px 64px' }}>
-      <Link href={`/courses/${slug}/sem-${data.semester.number}`} className="course-back">
-        ← {data.semester.title}
+      <Link
+        href={data.isDemo ? '/books' : `/courses/${slug}/sem-${data.semester.number}`}
+        className="course-back"
+      >
+        ← {data.isDemo ? 'Library' : data.semester.title}
       </Link>
+      <DemoBookPurchaseModal
+        open={purchasePromptOpen}
+        onClose={() => setPurchasePromptOpen(false)}
+        purchasePath={`${base}/buy`}
+      />
       <div className="course-closed-layout">
-        <Link href={readHref} className="course-closed-book" aria-label={`Open ${data.name}`}>
+        <Link
+          href={readHref}
+          onClick={(event) => {
+            if (data.isDemo && !firstSample) {
+              event.preventDefault();
+              setPurchasePromptOpen(true);
+            }
+          }}
+          className="course-closed-book"
+          aria-label={`Open ${data.name}`}
+        >
           <span className="course-closed-spine" aria-hidden />
           <span className="course-closed-cover">
             <CourseCover src={cover} title={data.name} seed={data.id} />
@@ -214,25 +236,65 @@ export default function SubjectPage() {
             <span className="course-ebook-perk-pill">📝 Digital Notes</span>
             <span className="course-ebook-perk-pill">📱 Read on Any Device</span>
           </div>
-          <h2 className="course-section-title">Chapters</h2>
+          <h2
+            className="course-section-title"
+            data-reader-tour={
+              chapters.some((chapter: any) => !chapter.locked) ? 'chapters' : 'chapters-empty'
+            }
+          >
+            Chapters
+          </h2>
           {chapters.length === 0 ? (
             <CourseEmpty message="No chapters in this subject yet." />
           ) : (
             <div className="course-chapter-list">
               {chapters.map((ch: any, i: number) => {
                 const chNum = extractChapterNumber(ch.title) ?? i + 1;
+                if (ch.locked) {
+                  return (
+                    <div key={ch.id} className="course-chapter-row">
+                      <div className="course-chapter-open">
+                        <span className="course-nav-badge">{chNum}</span>
+                        <span>
+                          <span className="course-card-kicker">Locked</span>
+                          <h3>{ch.title}</h3>
+                        </span>
+                      </div>
+                      {data.isDemo ? (
+                        <button
+                          type="button"
+                          className="course-read-btn"
+                          onClick={() => setPurchasePromptOpen(true)}
+                        >
+                          Unlock full book
+                        </button>
+                      ) : (
+                        <Link href={unlockHref} className="course-read-btn">
+                          Unlock full book
+                        </Link>
+                      )}
+                    </div>
+                  );
+                }
                 return (
                   <div key={ch.id} className="course-chapter-row">
                     <Link href={`${base}/read?chapter=${ch.slug}`} className="course-chapter-open">
                       <span className="course-nav-badge">{chNum}</span>
                       <span>
-                        <span className="course-card-kicker">Chapter {chNum}</span>
+                        <span className="course-card-kicker">
+                          Chapter {chNum}
+                          {data.isDemo ? ' · Free sample' : ''}
+                        </span>
                         <h3>{ch.title}</h3>
                       </span>
                     </Link>
                     <div className="course-chapter-actions">
-                      <Link href={`${base}/read?chapter=${ch.slug}`} className="course-read-btn">
-                        Read
+                      <Link
+                        href={`${base}/read?chapter=${ch.slug}`}
+                        className="course-read-btn"
+                        data-reader-tour="open-chapter"
+                      >
+                        Open Chapter
                       </Link>
                       <button
                         type="button"

@@ -92,6 +92,7 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
       icon: <AppstoreOutlined />,
       label: <Link href="/admin/courses">Courses</Link>,
     },
+    { key: '/admin/demo-accounts', label: <Link href="/admin/demo-accounts">Demo Accounts</Link> },
     {
       key: 'institutes',
       icon: <BankOutlined />,
@@ -328,7 +329,9 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
                       if (parsed.semesterId) target += `&semesterId=${parsed.semesterId}`;
                       if (parsed.subjectId) target += `&subjectId=${parsed.subjectId}`;
                       if (parsed.chapterId) target += `&chapterId=${parsed.chapterId}`;
-                    } catch {}
+                    } catch {
+                      // Use the default chapter tab if the saved view is invalid.
+                    }
                   }
                   router.push(target);
                   return;

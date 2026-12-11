@@ -1,5 +1,6 @@
 import { hashPassword, comparePassword } from '../auth/password';
 import { query } from '../db';
+import { demoEmailDomain } from './demoAccounts';
 import { generateOtpPassword } from './guestBuyer';
 
 async function ensureLoginOtpTable() {
@@ -36,6 +37,11 @@ export async function findUserByLoginIdentifier(raw: string): Promise<LoginUserR
     const [rows]: any = await query('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);
     return rows?.[0] || null;
   }
+
+  const [demoUsers]: any = await query('SELECT * FROM users WHERE email = ? LIMIT 1', [
+    `${identifier.toLowerCase()}${demoEmailDomain}`,
+  ]);
+  if (demoUsers[0]) return demoUsers[0];
 
   const [rows]: any = await query(
     'SELECT * FROM users WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 2',

@@ -55,7 +55,9 @@ export default function CourseBookBuyPage() {
       setScriptReady(true);
       return;
     }
-    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    const existing = document.querySelector(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
     if (existing) {
       setScriptReady(true);
       return;
@@ -94,6 +96,33 @@ export default function CourseBookBuyPage() {
     };
   }, [authLoading, loggedIn, slug, number, subjectSlug, router]);
 
+  React.useEffect(() => {
+    if (!proofSent || !offer?.id) return;
+    const subjectId = offer.id;
+    let active = true;
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const updated = await fetchBookOffer(subjectId);
+        if (active && updated.alreadyOwned) {
+          window.clearInterval(timer);
+          message.success('Payment verified. The full book is unlocked.');
+          router.replace(updated.href);
+        }
+      } catch {
+        // Keep checking while the payment is under review.
+      } finally {
+        pending = false;
+      }
+    }, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [proofSent, offer?.id, router]);
+
   const purchaseBody = () => ({
     format,
     ...(format === 'POD' || format === 'BOTH' ? ship : {}),
@@ -102,7 +131,11 @@ export default function CourseBookBuyPage() {
   const startCheckout = async () => {
     if (!offer) return;
     if (format === 'POD' || format === 'BOTH') {
-      if (ship.deliveryAddress.trim().length < 8 || !ship.city.trim() || !/^\d{6}$/.test(ship.pincode.trim())) {
+      if (
+        ship.deliveryAddress.trim().length < 8 ||
+        !ship.city.trim() ||
+        !/^\d{6}$/.test(ship.pincode.trim())
+      ) {
         message.error('Enter a full address, city, and 6-digit PIN code for the printed book.');
         return;
       }
@@ -165,7 +198,6 @@ export default function CourseBookBuyPage() {
             razorpay_signature: response.razorpay_signature,
           });
           message.success('Payment received. This book is now on your account.');
-          await refreshAuth();
           router.replace(done.href || offer.href);
         } catch (e: any) {
           message.error(

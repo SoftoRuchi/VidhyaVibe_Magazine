@@ -24,8 +24,9 @@ export async function auditMiddleware(req: Request, _res: Response, next: NextFu
     const userId = (req as { user?: { id?: number } }).user?.id || null;
     const method = req.method;
     const path = req.originalUrl || req.url;
-    const body =
-      req.method === 'GET' || req.method === 'HEAD' ? null : JSON.stringify(req.body || {});
+    const requestBody = { ...req.body };
+    if (Object.prototype.hasOwnProperty.call(requestBody, 'password')) delete requestBody.password;
+    const body = req.method === 'GET' || req.method === 'HEAD' ? null : JSON.stringify(requestBody);
     const ip = req.ip;
     const ua = req.headers['user-agent'] || '';
     void query(

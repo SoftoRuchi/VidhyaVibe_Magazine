@@ -15,8 +15,8 @@ import { prefetchRouteData } from '../lib/routePrefetch';
 import { clearViewingContext, getSelectedReaderName, isChildAudience } from '../lib/viewingContext';
 import brandLogo from './images/logo_rmbg.png';
 
-const Navbar = () => {
-  const { loggedIn, welcomeName: authWelcomeName, clearAuth } = useAuth();
+const Navbar = ({ onReaderHelp }: { onReaderHelp?: () => void }) => {
+  const { loggedIn, isDemo, welcomeName: authWelcomeName, clearAuth } = useAuth();
   const { mode, setMode, canUseCourses } = useProductMode();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [collegeAdmin, setCollegeAdmin] = React.useState(false);
@@ -83,13 +83,14 @@ const Navbar = () => {
     setMobileOpen(false);
   };
 
-  const navLinks =
+  const myBooksLink = { href: '/books', label: 'Library', requiresAuth: true };
+  const navLinks: { href: string; label: string; requiresAuth?: boolean }[] =
     mode === 'course' && canUseCourses
       ? [
           { href: '/', label: 'Home' },
           { href: '/courses', label: 'Courses' },
           { href: '/notes', label: 'Notes', requiresAuth: true },
-          { href: '/books', label: 'My books', requiresAuth: true },
+          myBooksLink,
           ...(collegeAdmin ? [{ href: '/institute', label: 'College', requiresAuth: true }] : []),
           { href: '/profile', label: 'Profile', requiresAuth: true },
         ]
@@ -98,6 +99,7 @@ const Navbar = () => {
           { href: '/magazines', label: 'Browse' },
           { href: '/posts', label: 'Posts' },
           { href: '/dashboard', label: 'My Library', requiresAuth: true },
+          ...(isDemo ? [myBooksLink] : []),
           { href: '/profile', label: 'Profile', requiresAuth: true },
         ];
 
@@ -162,6 +164,7 @@ const Navbar = () => {
               <Link
                 key={tab.href}
                 href={href}
+                data-reader-tour={tab.href === '/books' ? 'my-books' : undefined}
                 prefetch
                 onMouseEnter={() => prefetchNav(href)}
                 onFocus={() => prefetchNav(href)}
@@ -174,6 +177,11 @@ const Navbar = () => {
         </div>
 
         <div className="vv-navbar-end">
+          {onReaderHelp && (
+            <Button className="vv-navbar-reader-help" onClick={onReaderHelp}>
+              Reader tutorial
+            </Button>
+          )}
           {showProductToggle ? (
             <div className="vv-mode-switch" role="tablist" aria-label="Switch product">
               <button
@@ -282,6 +290,18 @@ const Navbar = () => {
           ) : null}
 
           <div className="vv-mobile-menu">
+            {onReaderHelp && (
+              <button
+                type="button"
+                className="vv-mobile-menu-item"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onReaderHelp();
+                }}
+              >
+                Reader tutorial
+              </button>
+            )}
             {visibleNavLinks.map((tab) => {
               if (tab.href === '/notes' && isReaderPage) {
                 return (
@@ -303,6 +323,7 @@ const Navbar = () => {
                 <Link
                   key={tab.href}
                   href={href}
+                  data-reader-tour={tab.href === '/books' ? 'my-books' : undefined}
                   prefetch
                   onMouseEnter={() => prefetchNav(href)}
                   onClick={() => setMobileOpen(false)}

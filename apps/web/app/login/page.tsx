@@ -13,7 +13,10 @@ import { clearViewingContext } from '../../lib/viewingContext';
 export default function LoginPage() {
   const [loading, setLoading] = React.useState(false);
   const searchParams = useSearchParams();
-  const redirect = searchParams?.get('redirect');
+  const redirectParam = searchParams?.get('redirect');
+  const redirect =
+    redirectParam?.startsWith('/') && !/^\/[/\\]/.test(redirectParam) ? redirectParam : null;
+  const signupHref = redirect ? `/signup?redirect=${encodeURIComponent(redirect)}` : '/signup';
 
   const onFinish = async (values: any) => {
     setLoading(true);
@@ -24,6 +27,11 @@ export default function LoginPage() {
         localStorage.setItem('access_token', res.data.access_token);
         clearViewingContext();
         message.success('Logged in successfully');
+        if (res.data.user?.isDemo) {
+          sessionStorage.removeItem('show_post_login_setup');
+          window.location.href = '/books';
+          return;
+        }
         if (typeof window !== 'undefined') {
           sessionStorage.setItem('show_post_login_setup', '1');
         }
@@ -46,7 +54,7 @@ export default function LoginPage() {
       const errCode = typeof data?.error === 'string' ? data.error : data?.error?.code;
       let errMsg = 'Login failed. Please try again.';
       if (errCode === 'invalid_credentials') {
-        errMsg = 'Invalid email or password.';
+        errMsg = 'Invalid login name, email, or password.';
       } else if (errCode === 'login_failed' && data?.details) {
         errMsg = data.details;
       } else if (data?.details) {
@@ -158,9 +166,9 @@ export default function LoginPage() {
               >
                 <Form.Item
                   name="email"
-                  rules={[{ required: true, message: 'Please input your Email!' }]}
+                  rules={[{ required: true, message: 'Enter your email or demo login name.' }]}
                 >
-                  <Input prefix={<UserOutlined />} placeholder="Email" />
+                  <Input prefix={<UserOutlined />} placeholder="Email or demo login name" />
                 </Form.Item>
 
                 <Form.Item
@@ -203,7 +211,10 @@ export default function LoginPage() {
 
               <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>
                 Don't have an account?{' '}
-                <Link href="/signup" style={{ color: 'var(--secondary-color)', fontWeight: 600 }}>
+                <Link
+                  href={signupHref}
+                  style={{ color: 'var(--secondary-color)', fontWeight: 600 }}
+                >
                   Sign up now
                 </Link>
               </div>

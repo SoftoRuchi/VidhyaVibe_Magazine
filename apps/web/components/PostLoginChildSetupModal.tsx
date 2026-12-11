@@ -30,7 +30,7 @@ function getAuthHeader() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export default function PostLoginChildSetupModal() {
+export default function PostLoginChildSetupModal({ onSettled }: { onSettled: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
   const { setMode } = useProductMode();
@@ -76,10 +76,11 @@ export default function PostLoginChildSetupModal() {
     } catch {
       sessionStorage.removeItem(STORAGE_KEY);
       setOpen(false);
+      onSettled();
     } finally {
       setLoading(false);
     }
-  }, [parentForm]);
+  }, [onSettled, parentForm]);
 
   useEffect(() => {
     if (!shouldRunOnPath) return;
@@ -104,6 +105,7 @@ export default function PostLoginChildSetupModal() {
     sessionStorage.removeItem(STORAGE_KEY);
     document.body.classList.remove('vv-post-login-open');
     setOpen(false);
+    onSettled();
   };
 
   const chooseProduct = (next: 'magazine' | 'course') => {

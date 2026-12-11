@@ -65,6 +65,7 @@ model User {
   bookReadingSessions BookReadingSession[]
   bookOrders         BookOrder[]
   bookOrderProofs    BookOrderProof[]
+  demoAccount        DemoAccount?
 
   @@index([email])
   @@map("users")
@@ -800,11 +801,33 @@ model CourseSubject {
   licenseLots BookLicenseLot[]
   readingSessions BookReadingSession[]
   bookOrders BookOrder[]
+  demoAccounts DemoAccountBook[]
 
   @@unique([semesterId, slug])
   @@index([semesterId])
   @@index([status])
   @@map("course_subjects")
+}
+
+model DemoAccount {
+  userId BigInt @id @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  books  DemoAccountBook[]
+
+  @@map("demo_accounts")
+}
+
+model DemoAccountBook {
+  userId         BigInt @map("user_id")
+  subjectId      BigInt @map("subject_id")
+  sampleChapters Int    @map("sample_chapters") @db.UnsignedInt
+
+  account DemoAccount   @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  subject CourseSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, subjectId])
+  @@index([subjectId])
+  @@map("demo_account_books")
 }
 
 model CourseChapter {
