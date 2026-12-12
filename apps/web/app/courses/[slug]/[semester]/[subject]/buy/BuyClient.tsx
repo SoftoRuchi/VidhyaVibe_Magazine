@@ -304,7 +304,7 @@ export default function CourseBookBuyPage() {
                 style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
               >
                 <Radio value="EBOOK">Interactive e-book</Radio>
-                <Radio value="POD">Physical book, delivered to you</Radio>
+                {/* <Radio value="POD">Physical book, delivered to you</Radio> */}
                 <Radio value="BOTH">E-book and physical book</Radio>
               </Radio.Group>
             </div>
